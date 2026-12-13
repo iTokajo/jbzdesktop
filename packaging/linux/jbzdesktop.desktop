@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=jbzdesktop
+Comment=Unofficial native desktop app for jbzd.com.pl
+Exec=jbzdesktop
+Icon=jbzdesktop
+Categories=Network;
+Terminal=false
+StartupWMClass=jbzdesktop

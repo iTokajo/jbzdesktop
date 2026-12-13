@@ -1,0 +1,8 @@
+/target
+/dist
+.DS_Store
+# Build-time secrets (see build.rs)
+secrets.json
+oauth_client.json
+client_secret*.json
+cookies.json

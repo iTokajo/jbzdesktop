@@ -20,12 +20,12 @@ const TITLES: [&str; 12] = [
     "Wymiana opon na zimę",
 ];
 const CAPTIONS: [&str; 6] = [
-    "PIĄTEK, 15:58 · „TO ZAJMIE PIĘĆ MINUT”",
-    "[ obrazek ]",
-    "ZNAM SKRÓT · 3 GODZINY PÓŹNIEJ",
-    "JEDZENIE W DOMU",
-    "[ zrzut ekranu ]",
-    "[ komiks w 4 kadrach ]",
+    "PIĄTEK, 15:58\n\n\n„TO ZAJMIE PIĘĆ MINUT”",
+    "WYMIANA KLOCKÓW\n\n\n1899 ZŁ + ROBOCIZNA",
+    "ZNAM SKRÓT\n\n\n3 GODZINY PÓŹNIEJ",
+    "MAMO, KUPMY PIZZĘ\n\n\nMAMY JEDZENIE W DOMU",
+    "KIEDY WIFI ŁAPIE\n\n\nTYLKO W ŁAZIENCE",
+    "PONIEDZIAŁEK 7:59\n\n\nKAWA JESZCZE NIE DZIAŁA",
 ];
 const CATS: [(&str, &str, &str, &str); 6] = [
     ("Humor", "humor", "Memy", "humor-memy"),
@@ -43,7 +43,7 @@ const PEOPLE: [(&str, &str); 6] = [
     ("ogórek_kiszony", "#e34b4b"),
     ("pan_od_wuefu", "#5bc0de"),
 ];
-const COLORS: [&str; 6] = ["c9b48a", "7d8fa3", "8a9b6e", "a3876a", "6a7f9b", "9b6a7f"];
+const COLORS: [&str; 6] = ["e2c27a", "8fb3d9", "a7c587", "e0a07a", "9aa7e6", "d995b1"];
 
 fn image(n: usize, h: u32) -> Media {
     Media::Image { url: format!("demo:{}:{}", COLORS[n % 6], CAPTIONS[n % 6]), width: 600, height: h }
@@ -54,7 +54,7 @@ fn sample_post(n: usize) -> Post {
     let media = match n % 6 {
         0 => vec![image(n, 420)],
         1 => vec![Media::Text { text: "Kiedy pytasz, czy to drogie:".into(), red: true, large: true }, image(n, 260)],
-        2 => vec![Media::Video { url: "demo:".into(), poster: format!("demo:{}:[ wideo ]", COLORS[2]), width: 1280, height: 720, gif: false }],
+        2 => vec![Media::Video { url: "demo:".into(), poster: format!("demo:{}:DRON VS. BOCIAN", COLORS[1]), width: 1280, height: 720, gif: false }],
         3 => vec![Media::Video { url: "demo:".into(), poster: String::new(), width: 0, height: 0, gif: true }],
         4 => vec![image(n, 300), image(n + 1, 220)],
         _ => vec![Media::Text { text: "Czym się bawi kot neurologa? Kłębkiem nerwów.".into(), red: false, large: true }],

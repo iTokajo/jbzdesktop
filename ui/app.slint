@@ -24,6 +24,9 @@ export struct MediaData {
     collapsed: bool,
     // "GIF", "YouTube", a video's length… drawn on the poster.
     badge: string,
+    // Demo placeholders: the tile's colour.
+    tint: color,
+    has-tint: bool,
     index: int,
 }
 
@@ -287,13 +290,13 @@ component MediaView inherits Rectangle {
     if root.m.kind != 4: Rectangle {
         y: 0;
         height: root.media-height;
-        background: Theme.raised;
+        background: root.m.has-tint ? root.m.tint : Theme.raised;
         clip: true;
         if !root.m.has-image && !root.active: Text {
             width: parent.width - 40px;
             text: root.m.text;
-            color: #ffffff66;
-            font-size: 20px;
+            color: root.m.has-tint ? #1a1a1aee : #ffffff66;
+            font-size: root.m.has-tint ? 26px : 20px;
             font-weight: 700;
             wrap: word-wrap;
             horizontal-alignment: center;

@@ -143,8 +143,15 @@ fn demo_caption(url: &str) -> Option<String> {
     url.strip_prefix("demo:").map(|rest| rest.split_once(':').map(|(_, c)| c.to_string()).unwrap_or_default())
 }
 
+/// A `demo:<hex>:<caption>` placeholder's colour.
+fn demo_tint(url: &str) -> Option<Color> {
+    let hex = url.strip_prefix("demo:")?.split(':').next()?;
+    u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).map(rgb)
+}
+
 fn media_data(m: &Media, index: usize) -> MediaData {
-    let base = MediaData { index: index as i32, ..Default::default() };
+    let tint = demo_tint(media_image(m));
+    let base = MediaData { index: index as i32, tint: tint.unwrap_or_default(), has_tint: tint.is_some(), ..Default::default() };
     match m {
         Media::Image { url, width, height } => {
             let aspect = if *width > 0 && *height > 0 { *height as f32 / *width as f32 } else { 0.75 };

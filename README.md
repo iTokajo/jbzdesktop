@@ -5,6 +5,10 @@ Written in Rust with [Slint](https://slint.dev); no webview, no Electron.
 
 Not affiliated with or endorsed by jbzd.com.pl.
 
+![jbzdesktop: the Działy sidebar, the feed and the post pane with comments](docs/screenshot.png)
+
+<sub>Screenshot from `--demo` mode: the posts, users and comments are invented placeholders.</sub>
+
 ## Features
 
 - The site's look: dark posts with title and details bars, coin counts, the red "+" and the action column

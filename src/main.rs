@@ -1,25 +1,27 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! jbzdesktop: a native desktop app for https://jbzd.com.pl.
+//! jbzdesktop: an unofficial native desktop app for https://jbzd.com.pl.
 //!
-//! Threading model (from the reference apps; keep it):
+//! Threading model (from the desktopify-anything reference apps):
 //! - The UI thread owns `App` (Rc/RefCell, no locks) and every Slint object.
 //! - Network and disk work runs on `std::thread`s with an `Arc<Ctx>`, and
 //!   hands results back with `with_app`, which runs on the UI thread.
-//! - Every navigation bumps `epoch`; results for an older generation are dropped,
-//!   so a slow response never overwrites the page the user moved on to.
+//! - Every navigation bumps `epoch` (the post pane has `pane_epoch`); results
+//!   for an older generation are dropped.
 
 mod api;
 mod config;
 mod demo;
 mod model;
+mod mpv;
 mod thumbs;
 
 use config::Config;
-use model::{Layout, Page, Route};
-use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use model::{Comment, Comments, Feed, Media, Post, PostDetail, Route};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,25 +34,52 @@ pub struct Ctx {
     config: Mutex<Config>,
 }
 
-/// One entry of the back stack. Pages stay cached, so going back is instant.
+/// One entry of the back stack. Loaded posts stay cached, so going back is instant.
 struct View {
     route: Route,
-    title: String,
-    nav: i32,
-    page: Option<Page>,
+    feed: Option<Feed>,
+}
+
+/// The post pane's state.
+struct Pane {
+    post: Post,
+    detail: Option<PostDetail>,
+    sort: String,
+    comments: Option<Comments>,
+    /// Comments in display order (replies after their parent), with depth.
+    flat: Vec<(Comment, i32)>,
+    error: String,
+}
+
+/// What a sidebar entry opens.
+#[derive(Clone)]
+struct SideEntry {
+    route: Route,
+    slug: String,
+    level: i32,
+    has_children: bool,
 }
 
 struct App {
     ui: slint::Weak<AppWindow>,
     ctx: Arc<Ctx>,
+    demo: bool,
     stack: RefCell<Vec<View>>,
     epoch: Cell<u64>,
     loading_more: Cell<bool>,
     rows: RefCell<Rc<VecModel<RowData>>>,
-    /// Item models of grid and shelf sections, by section index.
-    section_models: RefCell<Vec<Option<Rc<VecModel<ItemData>>>>>,
-    /// Decoded images by (url, width, height), so going back is instant.
+    /// For each loaded post (by index): its row position and media model.
+    post_rows: RefCell<Vec<(usize, Rc<VecModel<MediaData>>)>>,
     images: RefCell<HashMap<(String, u32, u32), Image>>,
+    filters: RefCell<api::Filters>,
+    side: RefCell<Vec<SideEntry>>,
+    pane: RefCell<Option<Pane>>,
+    pane_epoch: Cell<u64>,
+    pane_rows: Rc<VecModel<PaneRow>>,
+    player: Option<mpv::Player>,
+    /// (post index, media index, gif) of the playing video.
+    playing: Cell<Option<(usize, usize, bool)>>,
+    duration: Cell<f64>,
 }
 
 thread_local! {
@@ -66,41 +95,121 @@ fn with_app(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     });
 }
 
-const MAX_STACK: usize = 50;
-/// Logical widths images are shown at (see Theme in ui/app.slint); heights follow the aspect.
-const CARD_WIDTH: f32 = 260.0;
-const LIST_HEIGHT: f32 = 90.0;
-const HEADER_WIDTH: f32 = 480.0;
-const DEFAULT_ASPECT: f32 = 9.0 / 16.0;
+const MAX_STACK: usize = 30;
+const MEDIA_WIDTH: f32 = 600.0;
+const MAX_MEDIA_HEIGHT: f32 = 1600.0;
+const PRESETS: [&str; 5] = ["6h", "12h", "24h", "48h", "7d"];
 
-fn aspect(sec: &model::Section) -> f32 {
-    if sec.image_aspect > 0.0 { sec.image_aspect } else { DEFAULT_ASPECT }
+/// Avatar tile colours (the feed has no authors; tiles are keyed by post id).
+const TILE_COLORS: [u32; 8] = [0x6a4c93, 0x2d6a4f, 0x7a3e3e, 0x355c7d, 0x8a6a3e, 0x505a6e, 0x6e4a5a, 0x3e6e6a];
+
+fn rgb(hex: u32) -> Color {
+    Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-fn letter(title: &str) -> String {
-    title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+/// "#8BD82B" → Color; the site's nick colours.
+fn parse_color(s: &str, fallback: Color) -> Color {
+    let h = s.trim_start_matches('#');
+    match (h.len(), u32::from_str_radix(h, 16)) {
+        (6, Ok(v)) => rgb(v),
+        (3, Ok(v)) => rgb(((v >> 8) & 0xf) * 0x110000 | ((v >> 4) & 0xf) * 0x1100 | (v & 0xf) * 0x11),
+        _ => fallback,
+    }
 }
 
-fn item_data(it: &model::Item, index: usize) -> ItemData {
-    ItemData {
-        title: it.title.as_str().into(),
-        subtitle: it.subtitle.as_str().into(),
-        meta: it.meta.as_str().into(),
-        badge: it.badge.as_str().into(),
-        thumb: Image::default(),
-        has_thumb: false,
-        has_image: !it.image.is_empty(),
-        letter: letter(&it.title).into(),
+fn letter(s: &str) -> String {
+    s.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+}
+
+fn tile_color(id: &str) -> Color {
+    let n: usize = id.bytes().map(|b| b as usize).sum();
+    rgb(TILE_COLORS[n % TILE_COLORS.len()])
+}
+
+fn format_score(n: i64) -> String {
+    if n > 0 { format!("+{n}") } else { n.to_string() }
+}
+
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A `demo:<hex>:<caption>` placeholder's caption, or "".
+fn demo_caption(url: &str) -> Option<String> {
+    url.strip_prefix("demo:").map(|rest| rest.split_once(':').map(|(_, c)| c.to_string()).unwrap_or_default())
+}
+
+fn media_data(m: &Media, index: usize) -> MediaData {
+    let base = MediaData { index: index as i32, ..Default::default() };
+    match m {
+        Media::Image { url, width, height } => {
+            let aspect = if *width > 0 && *height > 0 { *height as f32 / *width as f32 } else { 0.75 };
+            MediaData {
+                kind: 0,
+                aspect,
+                collapsed: aspect * MEDIA_WIDTH > MAX_MEDIA_HEIGHT,
+                text: demo_caption(url).unwrap_or_default().into(),
+                ..base
+            }
+        }
+        Media::Video { poster, width, height, gif, .. } => MediaData {
+            kind: if *gif { 2 } else { 1 },
+            aspect: if *width > 0 && *height > 0 { *height as f32 / *width as f32 } else { 0.0 },
+            badge: if *gif { "GIF".into() } else { "WIDEO".into() },
+            text: demo_caption(poster).unwrap_or_else(|| if *gif { "GIF".into() } else { String::new() }).into(),
+            ..base
+        },
+        Media::Embed { width, height, poster, .. } => MediaData {
+            kind: 3,
+            aspect: (*height as f32 / (*width).max(1) as f32).clamp(0.3, 2.0),
+            badge: "YouTube".into(),
+            text: demo_caption(poster).unwrap_or_default().into(),
+            ..base
+        },
+        Media::Text { text, red, large } => MediaData { kind: 4, text: text.into(), red: *red, large: *large, ..base },
+    }
+}
+
+/// The image URL to show for a media element ("" = none).
+fn media_image(m: &Media) -> &str {
+    match m {
+        Media::Image { url, .. } => url,
+        Media::Video { poster, .. } | Media::Embed { poster, .. } => poster,
+        Media::Text { .. } => "",
+    }
+}
+
+fn post_data(p: &Post, index: usize, media: ModelRc<MediaData>, selected: bool) -> PostData {
+    PostData {
         index: index as i32,
+        title: p.title.as_str().into(),
+        cat: p.category.as_ref().map(|c| c.0.as_str()).unwrap_or("").into(),
+        subcat: p.subcategory.as_ref().map(|c| c.0.as_str()).unwrap_or("").into(),
+        time: p.time_ago.as_str().into(),
+        comments: p.comments as i32,
+        score: format_score(p.score).into(),
+        wyp: p.coins.wyp as i32,
+        gold: p.coins.gold as i32,
+        silver: p.coins.silver as i32,
+        stone: p.coins.stone as i32,
+        letter: letter(p.author.as_ref().map(|a| a.name.as_str()).unwrap_or(&p.title)).into(),
+        avatar_color: tile_color(&p.id),
+        media,
+        selected,
     }
 }
 
 fn row(kind: i32) -> RowData {
-    RowData { kind, aspect: DEFAULT_ASPECT, ..Default::default() }
+    RowData { kind, ..Default::default() }
 }
 
 fn message_row(text: &str, retry: bool) -> RowData {
-    RowData { kind: 5, title: text.into(), retry, aspect: DEFAULT_ASPECT, ..Default::default() }
+    RowData { kind: 5, title: text.into(), retry, ..Default::default() }
+}
+
+fn chips(items: impl Iterator<Item = ChipData>) -> ModelRc<ChipData> {
+    ModelRc::new(VecModel::from(items.collect::<Vec<_>>()))
 }
 
 impl App {
@@ -112,38 +221,37 @@ impl App {
         self.ui().window().scale_factor()
     }
 
+    fn current_route(&self) -> Option<Route> {
+        self.stack.borrow().last().map(|v| v.route.clone())
+    }
+
+    fn save_config(&self) {
+        let mut c = self.ctx.config.lock().unwrap();
+        c.types = self.filters.borrow().types.clone();
+        c.hide_politics = self.filters.borrow().hide_politics;
+        c.save();
+    }
+
     // ------------------------------------------------------------ navigation
 
-    fn navigate(self: &Rc<Self>, nav: usize) {
-        let Some((label, key, _)) = api::NAV.get(nav) else { return };
+    /// Starts a new stack (top tabs and the sidebar).
+    fn go(self: &Rc<Self>, route: Route) {
         self.stack.borrow_mut().clear();
-        self.ctx.config.lock().unwrap().start_nav = nav;
-        self.push(Route::Nav(key.to_string()), label, nav as i32);
-    }
-
-    fn search(self: &Rc<Self>, query: String) {
-        let query = query.trim().to_string();
-        if query.is_empty() {
-            return;
+        if let Some(tab) = match &route {
+            Route::Main => Some(0),
+            Route::Queue => Some(1),
+            Route::Top(_) => Some(2),
+            _ => None,
+        } {
+            self.ctx.config.lock().unwrap().start_tab = tab;
         }
-        self.push(Route::Search(query.clone()), &format!("Search: {query}"), -1);
+        self.push(route);
     }
 
-    fn open(self: &Rc<Self>, section: usize, index: usize) {
-        let item = {
-            let stack = self.stack.borrow();
-            let Some(page) = stack.last().and_then(|v| v.page.as_ref()) else { return };
-            page.sections.get(section).and_then(|s| s.items.get(index)).cloned()
-        };
-        if let Some(it) = item {
-            self.push(Route::Item(it.id.clone()), &it.title, -1);
-        }
-    }
-
-    fn push(self: &Rc<Self>, route: Route, title: &str, nav: i32) {
+    fn push(self: &Rc<Self>, route: Route) {
         {
             let mut stack = self.stack.borrow_mut();
-            stack.push(View { route, title: title.to_string(), nav, page: None });
+            stack.push(View { route, feed: None });
             if stack.len() > MAX_STACK {
                 stack.remove(0);
             }
@@ -161,60 +269,226 @@ impl App {
 
     fn reload(self: &Rc<Self>) {
         if let Some(v) = self.stack.borrow_mut().last_mut() {
-            v.page = None;
+            v.feed = None;
         }
         self.show_top();
     }
 
-    /// Shows the top of the stack: from the cache, or loads it.
+    fn select_tab(self: &Rc<Self>, tab: i32) {
+        let route = match tab {
+            1 => Route::Queue,
+            2 => Route::Top(self.ctx.config.lock().unwrap().top_preset.clone()),
+            3 => Route::Random,
+            _ => Route::Main,
+        };
+        self.go(route);
+    }
+
+    fn search(self: &Rc<Self>, q: String) {
+        let q = q.trim().to_string();
+        if !q.is_empty() {
+            self.push(Route::Search(q));
+        }
+    }
+
+    /// Updates the top bar, sidebar and filter chips for the current route.
+    fn update_chrome(&self) {
+        let ui = self.ui();
+        let Some(route) = self.current_route() else { return };
+        ui.set_page_title(route.title().into());
+        ui.set_tab(match route {
+            Route::Main => 0,
+            Route::Queue => 1,
+            Route::Top(_) => 2,
+            Route::Random => 3,
+            _ => -1,
+        });
+        ui.set_can_go_back(self.stack.borrow().len() > 1);
+        let preset = match &route {
+            Route::Top(p) => Some(p.clone()),
+            _ => None,
+        };
+        ui.set_show_presets(preset.is_some());
+        ui.set_show_filters(!matches!(route, Route::Search(_)));
+        ui.set_presets(chips(PRESETS.iter().map(|p| ChipData {
+            label: (*p).into(),
+            on: preset.as_deref() == Some(*p),
+            ..Default::default()
+        })));
+        let f = self.filters.borrow();
+        let all = f.types.is_empty();
+        ui.set_types(chips(api::TYPES.iter().map(|(label, v)| ChipData {
+            label: (*label).into(),
+            on: all || f.types.iter().any(|t| t == v),
+            ..Default::default()
+        })));
+        ui.set_hide_politics(f.hide_politics);
+        drop(f);
+        self.build_side();
+    }
+
+    fn build_side(&self) {
+        let route = self.current_route();
+        let expanded = self.ctx.config.lock().unwrap().expanded.clone();
+        let hide = self.filters.borrow().hide_politics;
+        let mut entries = vec![SideEntry { route: Route::Main, slug: String::new(), level: 0, has_children: false }];
+        let mut items = vec![SideItem {
+            label: "Wszystko".into(),
+            selected: matches!(route, Some(Route::Main)),
+            ..Default::default()
+        }];
+        let selected_slug = match &route {
+            Some(Route::Category { slug, .. }) => slug.clone(),
+            _ => String::new(),
+        };
+        for (name, slug, subs) in api::CATEGORIES {
+            let open = expanded.iter().any(|e| e == slug);
+            entries.push(SideEntry {
+                route: Route::Category { slug: slug.to_string(), name: name.to_string() },
+                slug: slug.to_string(),
+                level: 0,
+                has_children: !subs.is_empty(),
+            });
+            items.push(SideItem {
+                label: (*name).into(),
+                level: 0,
+                has_children: !subs.is_empty(),
+                expanded: open,
+                selected: selected_slug == *slug,
+                dimmed: hide && *slug == "polityka",
+            });
+            if open {
+                for (sub, ss) in subs.iter() {
+                    entries.push(SideEntry {
+                        route: Route::Category { slug: ss.to_string(), name: format!("{name} › {sub}") },
+                        slug: ss.to_string(),
+                        level: 1,
+                        has_children: false,
+                    });
+                    items.push(SideItem {
+                        label: (*sub).into(),
+                        level: 1,
+                        selected: selected_slug == *ss,
+                        dimmed: hide && *slug == "polityka",
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        *self.side.borrow_mut() = entries;
+        self.ui().set_side(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn side_clicked(self: &Rc<Self>, i: usize) {
+        let Some(e) = self.side.borrow().get(i).cloned() else { return };
+        if e.has_children && e.level == 0 {
+            let mut c = self.ctx.config.lock().unwrap();
+            if !c.expanded.contains(&e.slug) {
+                c.expanded.push(e.slug.clone());
+            }
+        }
+        self.go(e.route);
+    }
+
+    fn side_toggle(self: &Rc<Self>, i: usize) {
+        let Some(e) = self.side.borrow().get(i).cloned() else { return };
+        {
+            let mut c = self.ctx.config.lock().unwrap();
+            if let Some(pos) = c.expanded.iter().position(|s| *s == e.slug) {
+                c.expanded.remove(pos);
+            } else {
+                c.expanded.push(e.slug.clone());
+            }
+        }
+        self.build_side();
+    }
+
+    fn set_preset(self: &Rc<Self>, i: usize) {
+        let Some(p) = PRESETS.get(i) else { return };
+        self.ctx.config.lock().unwrap().top_preset = p.to_string();
+        if let Some(v) = self.stack.borrow_mut().last_mut() {
+            v.route = Route::Top(p.to_string());
+            v.feed = None;
+        }
+        self.show_top();
+    }
+
+    fn toggle_type(self: &Rc<Self>, i: usize) {
+        let Some((_, value)) = api::TYPES.get(i) else { return };
+        {
+            let mut f = self.filters.borrow_mut();
+            if f.types.is_empty() {
+                // "All" → everything but the clicked one.
+                f.types = api::TYPES.iter().map(|(_, v)| v.to_string()).filter(|v| v != value).collect();
+            } else if let Some(pos) = f.types.iter().position(|t| t == value) {
+                f.types.remove(pos);
+                if f.types.is_empty() {
+                    f.types = vec![value.to_string()];
+                }
+            } else {
+                f.types.push(value.to_string());
+                if f.types.len() == api::TYPES.len() {
+                    f.types.clear();
+                }
+            }
+        }
+        self.save_config();
+        self.reload();
+    }
+
+    fn toggle_politics(self: &Rc<Self>) {
+        {
+            let mut f = self.filters.borrow_mut();
+            f.hide_politics = !f.hide_politics;
+        }
+        self.save_config();
+        self.reload();
+    }
+
+    // ------------------------------------------------------------ feed loading
+
     fn show_top(self: &Rc<Self>) {
+        self.stop_video();
         self.epoch.set(self.epoch.get() + 1);
         self.loading_more.set(false);
+        self.update_chrome();
         let ui = self.ui();
+        ui.invoke_scroll_to_top();
         let (route, cached) = {
             let stack = self.stack.borrow();
             let Some(v) = stack.last() else { return };
-            ui.set_page_title(v.title.as_str().into());
-            ui.set_nav_selected(v.nav);
-            ui.set_can_go_back(stack.len() > 1);
-            (v.route.clone(), v.page.is_some())
+            (v.route.clone(), v.feed.is_some())
         };
-        ui.invoke_scroll_to_top();
         if cached {
             ui.set_loading(false);
             self.render();
             return;
         }
         ui.set_loading(true);
-        self.set_rows(vec![]);
-        let (ctx, epoch) = (self.ctx.clone(), self.epoch.get());
+        self.set_rows(vec![row(6)]);
+        let (ctx, epoch, filters) = (self.ctx.clone(), self.epoch.get(), self.filters.borrow().clone());
         std::thread::spawn(move || {
-            let result = ctx.api.page(&route, None);
-            with_app(move |app| app.page_loaded(epoch, result));
+            let result = ctx.api.feed(&route, None, &filters);
+            with_app(move |app| app.feed_loaded(epoch, result));
         });
     }
 
-    fn page_loaded(self: &Rc<Self>, epoch: u64, result: anyhow::Result<Page>) {
+    fn feed_loaded(self: &Rc<Self>, epoch: u64, result: anyhow::Result<Feed>) {
         if epoch != self.epoch.get() {
             return;
         }
         self.ui().set_loading(false);
+        self.remember_session();
         match result {
-            Ok(page) => {
+            Ok(feed) => {
                 if let Some(v) = self.stack.borrow_mut().last_mut() {
-                    if !page.title.is_empty() {
-                        v.title = page.title.clone();
-                    }
-                    v.page = Some(page);
-                }
-                if let Some(v) = self.stack.borrow().last() {
-                    self.ui().set_page_title(v.title.as_str().into());
+                    v.feed = Some(feed);
                 }
                 self.render();
             }
             Err(e) => {
                 eprintln!("load failed: {e:#}");
-                self.set_rows(vec![message_row(&format!("{e:#}"), true)]);
+                self.set_rows(vec![message_row(&format!("Nie udało się wczytać strony.\n{e}"), true)]);
             }
         }
     }
@@ -223,70 +497,65 @@ impl App {
         if self.loading_more.get() || self.ui().get_loading() {
             return;
         }
-        let (route, token) = {
+        let (route, next) = {
             let stack = self.stack.borrow();
             let Some(v) = stack.last() else { return };
-            let Some(token) = v.page.as_ref().and_then(|p| p.continuation.clone()) else { return };
-            (v.route.clone(), token)
+            let Some(next) = v.feed.as_ref().and_then(|f| f.next.clone()) else { return };
+            (v.route.clone(), next)
         };
         self.loading_more.set(true);
         self.rows.borrow().push(row(6));
-        let (ctx, epoch) = (self.ctx.clone(), self.epoch.get());
+        let (ctx, epoch, filters) = (self.ctx.clone(), self.epoch.get(), self.filters.borrow().clone());
         std::thread::spawn(move || {
-            let result = ctx.api.page(&route, Some(&token));
+            let result = ctx.api.feed(&route, Some(&next), &filters);
             with_app(move |app| app.more_loaded(epoch, result));
         });
     }
 
-    /// Appends the next part of the page without rebuilding what is shown,
-    /// so the scroll position stays put.
-    fn more_loaded(self: &Rc<Self>, epoch: u64, result: anyhow::Result<Page>) {
+    /// Appends the next part without rebuilding what is shown, so the
+    /// scroll position stays put.
+    fn more_loaded(self: &Rc<Self>, epoch: u64, result: anyhow::Result<Feed>) {
         if epoch != self.epoch.get() {
             return;
         }
-        self.loading_more.set(false);
         let rows = self.rows.borrow().clone();
         if rows.row_count() > 0 && rows.row_data(rows.row_count() - 1).is_some_and(|r| r.kind == 6) {
             rows.remove(rows.row_count() - 1);
         }
         let more = match result {
-            Ok(p) => p,
+            Ok(f) => f,
             Err(e) => {
                 eprintln!("load more failed: {e:#}");
-                self.ui().set_status(format!("Could not load more: {e}").into());
+                self.ui().set_status(format!("Nie udało się wczytać kolejnej strony: {e}").into());
+                // Allow another try after a pause instead of hammering the site.
+                let w = Rc::downgrade(self);
+                slint::Timer::single_shot(Duration::from_secs(5), move || {
+                    if let Some(a) = w.upgrade() {
+                        a.loading_more.set(false);
+                    }
+                });
                 return;
             }
         };
-        enum Add {
-            Extend(usize, usize, Vec<model::Item>),
-            New(usize, model::Section),
-        }
-        let adds = {
+        self.loading_more.set(false);
+        self.ui().set_status(SharedString::new());
+        self.remember_session();
+        let (start, new_posts, has_next) = {
             let mut stack = self.stack.borrow_mut();
-            let Some(page) = stack.last_mut().and_then(|v| v.page.as_mut()) else { return };
-            page.continuation = more.continuation;
-            let mut adds = Vec::new();
-            for (i, sec) in more.sections.into_iter().enumerate() {
-                // An untitled first section continues the last one (same list, next part).
-                let extend = i == 0
-                    && sec.title.is_empty()
-                    && page.sections.last().is_some_and(|l| l.layout == sec.layout);
-                if extend {
-                    let s = page.sections.len() - 1;
-                    adds.push(Add::Extend(s, page.sections[s].items.len(), sec.items.clone()));
-                    page.sections[s].items.extend(sec.items);
-                } else {
-                    page.sections.push(sec.clone());
-                    adds.push(Add::New(page.sections.len() - 1, sec));
-                }
-            }
-            adds
+            let Some(feed) = stack.last_mut().and_then(|v| v.feed.as_mut()) else { return };
+            // Pages can overlap when new posts arrive meanwhile; skip duplicates.
+            let known: std::collections::HashSet<String> = feed.posts.iter().map(|p| p.id.clone()).collect();
+            let fresh: Vec<Post> = more.posts.into_iter().filter(|p| !known.contains(&p.id)).collect();
+            let start = feed.posts.len();
+            feed.posts.extend(fresh.iter().cloned());
+            feed.next = more.next;
+            (start, fresh, feed.next.is_some())
         };
-        for add in adds {
-            match add {
-                Add::Extend(s, start, items) => self.append_items(s, start, &items),
-                Add::New(s, sec) => self.add_section(s, &sec),
-            }
+        for (k, p) in new_posts.iter().enumerate() {
+            self.add_post_row(start + k, p);
+        }
+        if !has_next {
+            self.rows.borrow().push(row(7));
         }
     }
 
@@ -296,146 +565,684 @@ impl App {
         let model = Rc::new(VecModel::from(rows));
         self.ui().set_rows(ModelRc::from(model.clone()));
         *self.rows.borrow_mut() = model;
-        self.section_models.borrow_mut().clear();
+        self.post_rows.borrow_mut().clear();
     }
 
-    /// Builds the rows for the page on top of the stack.
     fn render(self: &Rc<Self>) {
         self.set_rows(vec![]);
-        let page = match self.stack.borrow().last().and_then(|v| v.page.clone()) {
-            Some(p) => p,
-            None => return,
-        };
-        if !page.body.is_empty() || !page.image.is_empty() || !page.subtitle.is_empty() {
-            let mut hdr = row(4);
-            hdr.title = page.title.as_str().into();
-            hdr.body = page.body.as_str().into();
-            hdr.item.subtitle = page.subtitle.as_str().into();
-            hdr.section = -1;
-            hdr.item.has_image = !page.image.is_empty();
-            self.rows.borrow().push(hdr);
-            if !page.image.is_empty() {
-                let pos = self.rows.borrow().row_count() - 1;
-                self.request_image(page.image.clone(), (HEADER_WIDTH, HEADER_WIDTH * DEFAULT_ASPECT), Target::Row(pos));
-            }
-        }
-        for (s, sec) in page.sections.iter().enumerate() {
-            self.add_section(s, sec);
-        }
-        if page.sections.iter().all(|s| s.items.is_empty()) && page.body.is_empty() {
-            self.rows.borrow().push(message_row("Nothing here yet.", false));
-        }
-    }
-
-    fn add_section(self: &Rc<Self>, s: usize, sec: &model::Section) {
+        let Some(feed) = self.stack.borrow().last().and_then(|v| v.feed.clone()) else { return };
         let rows = self.rows.borrow().clone();
-        if !sec.title.is_empty() {
-            rows.push(RowData { title: sec.title.as_str().into(), section: s as i32, ..row(0) });
+        let searching = matches!(self.current_route(), Some(Route::Search(_)));
+        if !feed.tags.is_empty() {
+            rows.push(RowData { title: "TAGI".into(), ..row(0) });
+            rows.push(RowData {
+                chips: chips(feed.tags.iter().map(|t| ChipData { label: format!("#{}", t.name).into(), ..Default::default() })),
+                ..row(11)
+            });
         }
+        if !feed.users.is_empty() {
+            rows.push(RowData { title: "UŻYTKOWNICY".into(), ..row(0) });
+            rows.push(RowData {
+                chips: chips(feed.users.iter().map(|u| ChipData {
+                    label: u.name.as_str().into(),
+                    letter: letter(&u.name).into(),
+                    color: parse_color(&u.color, rgb(0x555555)),
+                    on: false,
+                })),
+                ..row(12)
+            });
+        }
+        if searching && !feed.posts.is_empty() {
+            rows.push(RowData { title: "OBRAZKI".into(), ..row(0) });
+        }
+        for (i, p) in feed.posts.iter().enumerate() {
+            self.add_post_row(i, p);
+        }
+        if feed.posts.is_empty() {
+            let msg = if searching { "Nic nie znaleziono." } else { "Nic tu nie ma." };
+            rows.push(message_row(msg, false));
+        } else if feed.next.is_none() {
+            rows.push(row(7));
+        }
+    }
+
+    fn add_post_row(self: &Rc<Self>, index: usize, p: &Post) {
+        let media = Rc::new(VecModel::from(p.media.iter().enumerate().map(|(i, m)| media_data(m, i)).collect::<Vec<_>>()));
+        let selected = self.pane.borrow().as_ref().is_some_and(|pane| pane.post.id == p.id);
+        let rows = self.rows.borrow().clone();
+        rows.push(RowData { post: post_data(p, index, ModelRc::from(media.clone()), selected), ..row(10) });
         {
-            let mut models = self.section_models.borrow_mut();
-            if models.len() <= s {
-                models.resize(s + 1, None);
+            let mut pr = self.post_rows.borrow_mut();
+            if pr.len() <= index {
+                pr.resize(index + 1, (0, Rc::new(VecModel::default())));
             }
+            pr[index] = (rows.row_count() - 1, media.clone());
         }
-        match sec.layout {
-            Layout::Grid | Layout::Shelf => {
-                let model = Rc::new(VecModel::<ItemData>::default());
-                self.section_models.borrow_mut()[s] = Some(model.clone());
-                let kind = if sec.layout == Layout::Grid { 2 } else { 1 };
-                rows.push(RowData { items: ModelRc::from(model), section: s as i32, aspect: aspect(sec), ..row(kind) });
-                self.append_items(s, 0, &sec.items);
-            }
-            Layout::List => self.append_items(s, 0, &sec.items),
+        for (i, m) in p.media.iter().enumerate() {
+            self.request_media_image(index, i, m, true);
         }
     }
 
-    /// Adds `items` (which start at `start` in section `s`) to what is shown.
-    fn append_items(self: &Rc<Self>, s: usize, start: usize, items: &[model::Item]) {
-        let model = self.section_models.borrow().get(s).cloned().flatten();
-        let a = {
-            let stack = self.stack.borrow();
-            stack.last().and_then(|v| v.page.as_ref()).and_then(|p| p.sections.get(s)).map_or(DEFAULT_ASPECT, aspect)
-        };
-        for (k, it) in items.iter().enumerate() {
-            let index = start + k;
-            let d = item_data(it, index);
-            match &model {
-                Some(m) => {
-                    m.push(d);
-                    self.request_image(it.image.clone(), (CARD_WIDTH, CARD_WIDTH * a), Target::Item(s, index));
-                }
-                None => {
-                    let rows = self.rows.borrow().clone();
-                    rows.push(RowData { item: d, section: s as i32, aspect: a, ..row(3) });
-                    let size = ((LIST_HEIGHT / a).clamp(LIST_HEIGHT, 160.0), LIST_HEIGHT);
-                    self.request_image(it.image.clone(), size, Target::Row(rows.row_count() - 1));
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------ images
-
-    fn request_image(self: &Rc<Self>, url: String, size: (f32, f32), target: Target) {
-        // `demo:` images are placeholders: the letter tile stays.
+    /// Loads a post image at the width it is shown at; very tall images
+    /// only down to the collapse point until they are expanded.
+    fn request_media_image(self: &Rc<Self>, post: usize, idx: usize, m: &Media, collapsed: bool) {
+        let url = media_image(m).to_string();
         if url.is_empty() || url.starts_with("demo:") {
             return;
         }
-        let scale = self.scale();
-        let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
-        if let Some(img) = self.images.borrow().get(&(url.clone(), w, h)).cloned() {
-            self.set_image(target, img);
+        let aspect = match m {
+            Media::Image { width, height, .. } | Media::Video { width, height, .. } | Media::Embed { width, height, .. }
+                if *width > 0 && *height > 0 =>
+            {
+                *height as f32 / *width as f32
+            }
+            Media::Embed { .. } => 0.5625,
+            _ => 0.75,
+        };
+        let s = self.scale();
+        let w = MEDIA_WIDTH * s;
+        let full = w * aspect;
+        let h = if collapsed { full.min(MAX_MEDIA_HEIGHT * s) } else { full.min(16000.0) };
+        self.load_image(url, (w as u32, h as u32), move |app, img| {
+            let Some((_, model)) = app.post_rows.borrow().get(post).cloned() else { return };
+            if let Some(mut d) = model.row_data(idx) {
+                d.image = img;
+                d.has_image = true;
+                model.set_row_data(idx, d);
+            }
+        });
+    }
+
+    fn expand(self: &Rc<Self>, post: usize, idx: usize) {
+        let Some((_, model)) = self.post_rows.borrow().get(post).cloned() else { return };
+        if let Some(mut d) = model.row_data(idx) {
+            d.collapsed = false;
+            model.set_row_data(idx, d);
+        }
+        let m = self.post(post).and_then(|p| p.media.get(idx).cloned());
+        if let Some(m) = m {
+            self.request_media_image(post, idx, &m, false);
+        }
+    }
+
+    /// Downloads (or takes from the cache) an image at `size` physical pixels.
+    fn load_image(self: &Rc<Self>, url: String, size: (u32, u32), done: impl FnOnce(&Rc<App>, Image) + 'static) {
+        if let Some(img) = self.images.borrow().get(&(url.clone(), size.0, size.1)).cloned() {
+            done(self, img);
             return;
         }
         let epoch = self.epoch.get();
-        self.ctx.thumbs.request(url.clone(), w, h, move |path| {
+        let pane_epoch = self.pane_epoch.get();
+        // `done` holds Rc-based state and must stay on this thread: park it
+        // in a thread-local slot and fetch it back by id on the UI thread.
+        let id = PENDING.with(|p| {
+            let mut p = p.borrow_mut();
+            p.next += 1;
+            let id = p.next;
+            p.callbacks.insert(id, Box::new(done));
+            id
+        });
+        self.ctx.thumbs.request(url.clone(), size.0, size.1, move |path| {
             with_app(move |app| {
-                if epoch != app.epoch.get() {
+                let cb = PENDING.with(|p| p.borrow_mut().callbacks.remove(&id));
+                if epoch != app.epoch.get() && pane_epoch != app.pane_epoch.get() {
                     return;
                 }
-                let Ok(img) = Image::load_from_path(&path) else { return };
-                app.images.borrow_mut().insert((url, w, h), img.clone());
-                app.set_image(target, img);
+                let (Some(cb), Ok(img)) = (cb, Image::load_from_path(&path)) else { return };
+                app.images.borrow_mut().insert((url, size.0, size.1), img.clone());
+                cb(app, img);
             });
         });
     }
 
-    fn set_image(&self, target: Target, img: Image) {
-        match target {
-            Target::Item(s, i) => {
-                let Some(m) = self.section_models.borrow().get(s).cloned().flatten() else { return };
-                if let Some(mut d) = m.row_data(i) {
-                    d.thumb = img;
-                    d.has_thumb = true;
-                    m.set_row_data(i, d);
-                }
-            }
-            Target::Row(pos) => {
-                let rows = self.rows.borrow().clone();
-                if let Some(mut r) = rows.row_data(pos) {
-                    r.item.thumb = img;
-                    r.item.has_thumb = true;
-                    rows.set_row_data(pos, r);
-                }
+    fn post(&self, index: usize) -> Option<Post> {
+        self.stack.borrow().last()?.feed.as_ref()?.posts.get(index).cloned()
+    }
+
+    fn set_post_selected(&self, id: &str, on: bool) {
+        let feed_posts: Vec<usize> = {
+            let stack = self.stack.borrow();
+            let Some(feed) = stack.last().and_then(|v| v.feed.as_ref()) else { return };
+            feed.posts.iter().enumerate().filter(|(_, p)| p.id == id).map(|(i, _)| i).collect()
+        };
+        let rows = self.rows.borrow().clone();
+        for i in feed_posts {
+            let Some((pos, _)) = self.post_rows.borrow().get(i).cloned() else { continue };
+            if let Some(mut r) = rows.row_data(pos) {
+                r.post.selected = on;
+                rows.set_row_data(pos, r);
             }
         }
     }
 
-    // ------------------------------------------------------------ misc
+    // ------------------------------------------------------------ links
 
-    fn current_web_url(&self) -> String {
-        let stack = self.stack.borrow();
-        stack.last().and_then(|v| v.page.as_ref()).map(|p| p.web_url.clone()).unwrap_or_default()
+    fn open_cat(self: &Rc<Self>, post: usize, which: i32) {
+        let Some(p) = self.post(post) else { return };
+        let c = if which == 0 { p.category } else { p.subcategory };
+        if let Some((name, slug)) = c {
+            let name = api::category_name(&slug).unwrap_or(name);
+            self.push(Route::Category { slug, name });
+        }
+    }
+
+    fn chip(self: &Rc<Self>, kind: i32, i: usize) {
+        let Some(feed) = self.stack.borrow().last().and_then(|v| v.feed.clone()) else { return };
+        match kind {
+            11 => {
+                if let Some(t) = feed.tags.get(i) {
+                    self.push(Route::Tag { id: t.id.clone(), slug: t.slug.clone(), name: t.name.clone() });
+                }
+            }
+            12 => {
+                if let Some(u) = feed.users.get(i) {
+                    self.push(Route::User { slug: u.slug.clone(), name: u.name.clone() });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn vote(self: &Rc<Self>, _post: usize) {
+        let ui = self.ui();
+        if !ui.get_signed_in() {
+            ui.set_signin_error("Zaloguj się, aby plusować.".into());
+            ui.set_signin_step(1);
+        } else {
+            ui.set_status("Plusowanie będzie w następnej wersji (M2).".into());
+        }
+    }
+
+    // ------------------------------------------------------------ post pane
+
+    fn open_post(self: &Rc<Self>, index: usize) {
+        let Some(post) = self.post(index) else { return };
+        if let Some(old) = self.pane.borrow().as_ref().map(|p| p.post.id.clone()) {
+            self.set_post_selected(&old, false);
+        }
+        self.set_post_selected(&post.id, true);
+        let sort = self.pane.borrow().as_ref().map(|p| p.sort.clone()).unwrap_or_else(|| "best".into());
+        *self.pane.borrow_mut() =
+            Some(Pane { post: post.clone(), detail: None, sort, comments: None, flat: Vec::new(), error: String::new() });
+        self.ui().set_pane_open(true);
+        self.pane_epoch.set(self.pane_epoch.get() + 1);
+        self.render_pane();
+        let (ctx, pe) = (self.ctx.clone(), self.pane_epoch.get());
+        let url = post.url.clone();
+        std::thread::spawn(move || {
+            let d = ctx.api.post(&url);
+            with_app(move |app| app.detail_loaded(pe, d));
+        });
+        self.load_comments(1);
+    }
+
+    fn load_comments(self: &Rc<Self>, page: u32) {
+        let Some((id, sort)) = self.pane.borrow().as_ref().map(|p| (p.post.id.clone(), p.sort.clone())) else { return };
+        let (ctx, pe) = (self.ctx.clone(), self.pane_epoch.get());
+        std::thread::spawn(move || {
+            let c = ctx.api.comments(&id, &sort, page);
+            with_app(move |app| app.comments_loaded(pe, page, c));
+        });
+    }
+
+    fn detail_loaded(self: &Rc<Self>, pe: u64, d: anyhow::Result<PostDetail>) {
+        if pe != self.pane_epoch.get() {
+            return;
+        }
+        match d {
+            Ok(d) => {
+                if let Some(p) = self.pane.borrow_mut().as_mut() {
+                    p.detail = Some(d);
+                }
+            }
+            Err(e) => eprintln!("post page: {e:#}"),
+        }
+        self.render_pane();
+    }
+
+    fn comments_loaded(self: &Rc<Self>, pe: u64, page: u32, c: anyhow::Result<Comments>) {
+        if pe != self.pane_epoch.get() {
+            return;
+        }
+        self.remember_session();
+        {
+            let mut pane = self.pane.borrow_mut();
+            let Some(p) = pane.as_mut() else { return };
+            match c {
+                Ok(c) => {
+                    let mut flat = Vec::new();
+                    fn walk(c: &Comment, depth: i32, out: &mut Vec<(Comment, i32)>) {
+                        out.push((Comment { replies: Vec::new(), ..c.clone() }, depth));
+                        for r in &c.replies {
+                            walk(r, depth + 1, out);
+                        }
+                    }
+                    for x in &c.items {
+                        walk(x, 0, &mut flat);
+                    }
+                    if page > 1 {
+                        p.flat.extend(flat);
+                        if let Some(old) = p.comments.as_mut() {
+                            old.next_page = c.next_page;
+                        }
+                    } else {
+                        p.flat = flat;
+                        p.comments = Some(c);
+                    }
+                    p.error.clear();
+                }
+                Err(e) => p.error = format!("Nie udało się wczytać komentarzy: {e}"),
+            }
+        }
+        self.render_pane();
+    }
+
+    fn render_pane(self: &Rc<Self>) {
+        let pane = self.pane.borrow();
+        let Some(p) = pane.as_ref() else {
+            self.pane_rows.set_vec(vec![]);
+            return;
+        };
+        let post = p.detail.as_ref().map(|d| &d.post).unwrap_or(&p.post);
+        let author = post.author.as_ref().or(p.post.author.as_ref());
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(d) = &p.detail {
+            meta.push(d.date.clone());
+        } else if !p.post.time_ago.is_empty() {
+            meta.push(p.post.time_ago.clone());
+        }
+        meta.push(format_score(p.post.score));
+        if let Some((c, _)) = &p.post.category {
+            meta.push(match &p.post.subcategory {
+                Some((s, _)) => format!("{c} › {s}"),
+                None => c.clone(),
+            });
+        }
+        let mut rows = vec![PaneRow {
+            kind: 0,
+            title: p.post.title.as_str().into(),
+            author: author.map(|a| a.name.as_str()).unwrap_or("").into(),
+            author_color: parse_color(author.map(|a| a.color.as_str()).unwrap_or(""), rgb(0x8bd82b)),
+            meta: format!("{}{}", if author.is_some() { "· " } else { "" }, meta.join(" · ")).into(),
+            chips: chips(post.tags.iter().map(|t| ChipData { label: format!("#{}", t.name).into(), ..Default::default() })),
+            index: -1,
+            ..Default::default()
+        }];
+        let total = p.comments.as_ref().map(|c| c.total).unwrap_or(p.post.comments);
+        rows.push(PaneRow { kind: 1, title: format!("{total} komentarzy").into(), index: -2, ..Default::default() });
+        if !p.error.is_empty() {
+            rows.push(PaneRow { kind: 3, title: p.error.as_str().into(), index: -3, ..Default::default() });
+        } else if p.comments.is_none() {
+            rows.push(PaneRow { kind: 4, index: -3, ..Default::default() });
+        } else if p.flat.is_empty() {
+            rows.push(PaneRow { kind: 3, title: "Brak komentarzy. Bądź pierwszy (na stronie).".into(), index: -3, ..Default::default() });
+        }
+        for (i, (c, depth)) in p.flat.iter().enumerate() {
+            let m = c.media.first();
+            rows.push(PaneRow {
+                kind: 2,
+                author: c.user.name.as_str().into(),
+                author_color: parse_color(&c.user.color, rgb(0xdddddd)),
+                letter: letter(&c.user.name).into(),
+                meta: c.time_ago.as_str().into(),
+                text: if c.removed { "Komentarz usunięty".into() } else { c.text.as_str().into() },
+                score: c.score.to_string().into(),
+                depth: *depth,
+                hidden: c.hidden,
+                has_video: m.is_some_and(|m| !m.video.is_empty()),
+                aspect: m.map(|m| if m.width > 0 { m.height as f32 / m.width as f32 } else { 0.5625 }).unwrap_or(0.5625).clamp(0.2, 1.5),
+                index: i as i32,
+                ..Default::default()
+            });
+        }
+        if p.comments.as_ref().is_some_and(|c| c.next_page.is_some()) {
+            rows.push(PaneRow { kind: 5, index: -4, ..Default::default() });
+        }
+        let images: Vec<(usize, String, bool)> = p
+            .flat
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (c, _))| {
+                let mut v = Vec::new();
+                if !c.user.avatar.is_empty() {
+                    v.push((i, c.user.avatar.clone(), true));
+                }
+                if let Some(m) = c.media.first()
+                    && !m.image.is_empty()
+                    && !m.image.starts_with("demo:")
+                {
+                    v.push((i, m.image.clone(), false));
+                }
+                v
+            })
+            .collect();
+        let sort = p.sort.clone();
+        drop(pane);
+        let offset = rows.iter().take_while(|r| r.kind != 2).count();
+        self.pane_rows.set_vec(rows);
+        self.ui().set_pane_sort(sort.into());
+        let s = self.scale();
+        for (i, url, avatar) in images {
+            let size = if avatar { ((30.0 * s) as u32, (30.0 * s) as u32) } else { ((260.0 * s) as u32, 0) };
+            let size = if avatar {
+                size
+            } else {
+                let a = self.pane_rows.row_data(offset + i).map(|r| r.aspect).unwrap_or(0.5625);
+                (size.0, (260.0 * s * a) as u32)
+            };
+            self.load_image(url, size, move |app, img| {
+                let pos = offset + i;
+                if let Some(mut r) = app.pane_rows.row_data(pos)
+                    && r.kind == 2
+                    && r.index == i as i32
+                {
+                    if avatar {
+                        r.avatar = img;
+                        r.has_avatar = true;
+                    } else {
+                        r.image = img;
+                        r.has_image = true;
+                    }
+                    app.pane_rows.set_row_data(pos, r);
+                }
+            });
+        }
+    }
+
+    fn close_pane(self: &Rc<Self>) {
+        if let Some(old) = self.pane.borrow_mut().take() {
+            self.set_post_selected(&old.post.id, false);
+        }
+        self.pane_epoch.set(self.pane_epoch.get() + 1);
+        self.pane_rows.set_vec(vec![]);
+        self.ui().set_pane_open(false);
+    }
+
+    fn pane_sort(self: &Rc<Self>, sort: String) {
+        {
+            let mut pane = self.pane.borrow_mut();
+            let Some(p) = pane.as_mut() else { return };
+            if p.sort == sort {
+                return;
+            }
+            p.sort = sort;
+            p.comments = None;
+            p.flat.clear();
+        }
+        self.pane_epoch.set(self.pane_epoch.get() + 1);
+        self.render_pane();
+        self.load_comments(1);
+    }
+
+    fn pane_more(self: &Rc<Self>) {
+        let next = self.pane.borrow().as_ref().and_then(|p| p.comments.as_ref()?.next_page);
+        if let Some(page) = next {
+            if let Some(c) = self.pane.borrow_mut().as_mut().and_then(|p| p.comments.as_mut()) {
+                c.next_page = None;
+            }
+            self.load_comments(page);
+        }
+    }
+
+    fn pane_chip(self: &Rc<Self>, i: usize) {
+        let tag = self.pane.borrow().as_ref().and_then(|p| {
+            let post = p.detail.as_ref().map(|d| &d.post).unwrap_or(&p.post);
+            post.tags.get(i).cloned()
+        });
+        if let Some(t) = tag {
+            self.push(Route::Tag { id: t.id, slug: t.slug, name: t.name });
+        }
+    }
+
+    fn pane_author(self: &Rc<Self>, index: i32) {
+        let user = self.pane.borrow().as_ref().and_then(|p| {
+            if index < 0 {
+                p.detail.as_ref().and_then(|d| d.post.author.clone()).or_else(|| p.post.author.clone())
+            } else {
+                p.flat.get(index as usize).map(|(c, _)| c.user.clone())
+            }
+        });
+        if let Some(u) = user
+            && !u.slug.is_empty()
+        {
+            self.push(Route::User { slug: u.slug, name: u.name });
+        }
+    }
+
+    fn pane_media(self: &Rc<Self>, index: i32) {
+        let url = self.pane.borrow().as_ref().and_then(|p| {
+            let m = p.flat.get(index as usize)?.0.media.first()?.clone();
+            Some(if !m.video.is_empty() { m.video } else { m.image.replace("/small/", "/original/") })
+        });
+        if let Some(u) = url {
+            open_url(&u);
+        }
+    }
+
+    fn pane_web_url(&self) -> String {
+        self.pane.borrow().as_ref().map(|p| p.post.url.clone()).unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------ video
+
+    fn media_clicked(self: &Rc<Self>, post: usize, idx: usize) {
+        let Some(p) = self.post(post) else { return };
+        let Some(m) = p.media.get(idx).cloned() else { return };
+        match m {
+            Media::Image { .. } | Media::Text { .. } => self.open_post(post),
+            Media::Embed { url, .. } => open_url(&url),
+            Media::Video { url, gif, .. } => {
+                if let Some((pp, pm, _)) = self.playing.get()
+                    && pp == post
+                    && pm == idx
+                {
+                    if gif {
+                        self.stop_video();
+                    } else if let Some(pl) = &self.player {
+                        pl.set_paused(!self.ui().global::<Playback>().get_paused());
+                    }
+                    return;
+                }
+                self.play(post, idx, &url, gif);
+            }
+        }
+    }
+
+    fn play(self: &Rc<Self>, post: usize, idx: usize, url: &str, gif: bool) {
+        let ui = self.ui();
+        let pb = ui.global::<Playback>();
+        self.stop_video();
+        pb.set_post(post as i32);
+        pb.set_media(idx as i32);
+        self.playing.set(Some((post, idx, gif)));
+        if url.starts_with("demo:") {
+            pb.set_error("Wideo z trybu demo: nie ma czego odtworzyć.".into());
+            return;
+        }
+        let Some(player) = &self.player else {
+            pb.set_error("Do odtwarzania potrzebna jest biblioteka libmpv (brew install mpv). Kliknij, aby otworzyć w przeglądarce.".into());
+            if let Some(p) = self.post(post) {
+                open_url(&p.url);
+            }
+            return;
+        };
+        pb.set_buffering(true);
+        pb.set_muted(gif);
+        player.set("mute", if gif { "yes" } else { "no" });
+        player.set("loop-file", if gif { "inf" } else { "no" });
+        let s = self.scale();
+        player.set_area((MEDIA_WIDTH * s) as u32, (MEDIA_WIDTH * s * 1.8) as u32);
+        player.load(url, None, 0.0, false);
+    }
+
+    fn stop_video(&self) {
+        if self.playing.take().is_some()
+            && let Some(p) = &self.player
+        {
+            p.stop();
+        }
+        let ui = self.ui();
+        let pb = ui.global::<Playback>();
+        pb.set_post(-1);
+        pb.set_media(-1);
+        pb.set_has_frame(false);
+        pb.set_frame(Image::default());
+        pb.set_error(SharedString::new());
+        pb.set_buffering(false);
+        pb.set_paused(false);
+        pb.set_progress(0.0);
+        pb.set_time(SharedString::new());
+        self.duration.set(0.0);
+    }
+
+    fn on_player_event(self: &Rc<Self>, ev: mpv::Event) {
+        if self.playing.get().is_none() {
+            return;
+        }
+        let ui = self.ui();
+        let pb = ui.global::<Playback>();
+        match ev {
+            mpv::Event::Position(p) => {
+                let d = self.duration.get();
+                pb.set_time(format!("{} / {}", clock(p), clock(d)).into());
+                if d > 0.0 {
+                    pb.set_progress((p / d).clamp(0.0, 1.0) as f32);
+                }
+            }
+            mpv::Event::Duration(d) => self.duration.set(d),
+            mpv::Event::Paused(p) => pb.set_paused(p),
+            mpv::Event::Buffering(b) => pb.set_buffering(b),
+            mpv::Event::Loaded => pb.set_buffering(false),
+            mpv::Event::Ended => {
+                if !self.playing.get().is_some_and(|(_, _, gif)| gif) {
+                    self.stop_video();
+                }
+            }
+            mpv::Event::Error(e) => pb.set_error(format!("Nie udało się odtworzyć: {e}").into()),
+        }
+    }
+
+    fn on_frame(self: &Rc<Self>, frame: mpv::Frame) {
+        let Some((post, idx, _)) = self.playing.get() else { return };
+        let (w, h) = (frame.width(), frame.height());
+        let ui = self.ui();
+        let pb = ui.global::<Playback>();
+        // GIFs come without a size: take it from the first frame.
+        if let Some((_, model)) = self.post_rows.borrow().get(post).cloned()
+            && let Some(mut d) = model.row_data(idx)
+            && d.aspect == 0.0
+            && w > 0
+        {
+            d.aspect = h as f32 / w as f32;
+            model.set_row_data(idx, d);
+        }
+        pb.set_frame(Image::from_rgba8(frame));
+        pb.set_has_frame(true);
+        pb.set_buffering(false);
+    }
+
+    // ------------------------------------------------------------ sign-in
+
+    fn sign_in(self: &Rc<Self>, login: String, password: String) {
+        let ui = self.ui();
+        if login.trim().is_empty() || password.is_empty() {
+            ui.set_signin_error("Wpisz login i hasło.".into());
+            return;
+        }
+        if self.demo {
+            ui.set_signin_error("W trybie demo logowanie jest wyłączone.".into());
+            return;
+        }
+        ui.set_signin_busy(true);
+        ui.set_signin_error(SharedString::new());
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = ctx.api.sign_in(login.trim(), &password);
+            with_app(move |app| app.sign_in_result(r));
+        });
+    }
+
+    fn verify_code(self: &Rc<Self>, code: String) {
+        let ui = self.ui();
+        ui.set_signin_busy(true);
+        ui.set_signin_error(SharedString::new());
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = ctx.api.verify_code(&code);
+            with_app(move |app| app.sign_in_result(r));
+        });
+    }
+
+    fn sign_in_result(self: &Rc<Self>, r: anyhow::Result<api::SignIn>) {
+        let ui = self.ui();
+        ui.set_signin_busy(false);
+        match r {
+            Ok(api::SignIn::Done(name)) => {
+                {
+                    let mut c = self.ctx.config.lock().unwrap();
+                    c.session.user_name = name.clone();
+                    c.session.cookies = self.ctx.api.cookies();
+                    c.save();
+                }
+                ui.invoke_clear_signin();
+                ui.set_signin_step(0);
+                ui.set_signin_error(SharedString::new());
+                ui.set_signed_in(true);
+                ui.set_user_name(name.into());
+                self.reload();
+            }
+            Ok(api::SignIn::NeedCode) => {
+                ui.set_signin_step(2);
+                ui.set_signin_error(SharedString::new());
+            }
+            Ok(api::SignIn::ConfirmEmail) => ui.set_signin_error(
+                "jbzd wysłało e-mail z potwierdzeniem logowania z nowego urządzenia. Kliknij link w mailu, potem zaloguj się ponownie.".into(),
+            ),
+            Err(e) => ui.set_signin_error(format!("{e:#}").into()),
+        }
+    }
+
+    fn sign_out(self: &Rc<Self>) {
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || ctx.api.sign_out());
+        {
+            let mut c = self.ctx.config.lock().unwrap();
+            c.session = Default::default();
+            c.save();
+        }
+        let ui = self.ui();
+        ui.set_signed_in(false);
+        ui.set_user_name(SharedString::new());
+        if matches!(self.current_route(), Some(Route::Random)) {
+            self.go(Route::Main);
+        } else {
+            self.reload();
+        }
+    }
+
+    /// Keeps the saved session cookies current (the site rotates them).
+    fn remember_session(&self) {
+        if !self.ui().get_signed_in() {
+            return;
+        }
+        let now = self.ctx.api.cookies();
+        let mut c = self.ctx.config.lock().unwrap();
+        if c.session.cookies != now && !now.is_empty() {
+            c.session.cookies = now;
+            c.save();
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Target {
-    /// Item `i` of grid/shelf section `s`.
-    Item(usize, usize),
-    /// A list row or the detail header, by row position.
-    Row(usize),
+/// Image callbacks waiting for the loader, kept on the UI thread.
+#[derive(Default)]
+struct Pending {
+    next: u64,
+    callbacks: HashMap<u64, Box<dyn FnOnce(&Rc<App>, Image)>>,
+}
+
+thread_local! {
+    static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
 }
 
 fn open_url(url: &str) {
@@ -448,7 +1255,10 @@ fn open_url(url: &str) {
 }
 
 fn usage() -> ! {
-    println!("jbzdesktop {}\n\nUsage: jbzdesktop [--demo]\n\n  --demo   sample data, no network or sign-in", env!("CARGO_PKG_VERSION"));
+    println!(
+        "jbzdesktop {}\n\nUsage: jbzdesktop [--demo]\n\n  --demo   sample data, no network or sign-in",
+        env!("CARGO_PKG_VERSION")
+    );
     std::process::exit(0)
 }
 
@@ -469,11 +1279,10 @@ fn main() -> anyhow::Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(Some(Duration::from_secs(30)))
-        .user_agent(concat!("jbzdesktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("jbzdesktop/", env!("CARGO_PKG_VERSION"), " (+https://github.com/iTokajo/desktopify-anything)"))
         .build()
         .into();
 
-    // macOS: draw under a transparent title bar, like most modern Mac apps.
     #[cfg(target_os = "macos")]
     {
         use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
@@ -488,38 +1297,83 @@ fn main() -> anyhow::Result<()> {
     ui.set_inline_titlebar(cfg!(target_os = "macos"));
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_site_url(api::SITE_URL.into());
-    ui.set_nav(ModelRc::new(VecModel::from(
-        api::NAV
-            .iter()
-            .map(|(label, _, icon)| NavData { label: (*label).into(), icon: (*icon).into() })
-            .collect::<Vec<_>>(),
-    )));
     if let Some((w, h)) = cfg.window {
         ui.window().set_size(slint::LogicalSize::new(w, h));
     }
     if demo {
-        ui.set_status("Demo mode: sample data, no network".into());
+        ui.set_status("Tryb demo: przykładowe, wymyślone posty, bez sieci".into());
     }
+    let signed_in = !demo && !cfg.session.cookies.is_empty();
+    ui.set_signed_in(signed_in);
+    ui.set_user_name(cfg.session.user_name.as_str().into());
 
-    let start_nav = cfg.start_nav.min(api::NAV.len() - 1);
+    let cookies = if demo { Default::default() } else { cfg.session.cookies.clone() };
+    let filters = api::Filters { types: cfg.types.clone(), hide_politics: cfg.hide_politics };
+    let start = match cfg.start_tab {
+        1 => Route::Queue,
+        2 => Route::Top(cfg.top_preset.clone()),
+        _ => Route::Main,
+    };
     let ctx = Arc::new(Ctx {
-        api: api::Client::new(agent.clone(), demo),
+        api: api::Client::new(agent.clone(), demo, cookies),
         thumbs: thumbs::Loader::new(agent, config::cache_dir().join("images")),
         config: Mutex::new(cfg),
     });
+
+    // Video frames arrive on mpv's render thread; only the newest one is
+    // handed to the UI, so a slow redraw never builds a backlog.
+    let frame_slot: Arc<Mutex<Option<mpv::Frame>>> = Default::default();
+    let frame_pending = Arc::new(AtomicBool::new(false));
+    let player = {
+        let (slot, pending) = (frame_slot.clone(), frame_pending.clone());
+        mpv::Player::new(
+            |ev| with_app(move |app| app.on_player_event(ev)),
+            move |frame| {
+                *slot.lock().unwrap() = Some(frame);
+                if !pending.swap(true, Ordering::AcqRel) {
+                    let (slot, pending) = (slot.clone(), pending.clone());
+                    let _ = slint::invoke_from_event_loop(move || {
+                        pending.store(false, Ordering::Release);
+                        let Some(frame) = slot.lock().unwrap().take() else { return };
+                        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                            app.on_frame(frame);
+                        }
+                    });
+                }
+            },
+        )
+    };
+    let player = match player {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("video playback unavailable: {e:#}");
+            None
+        }
+    };
+
+    let pane_rows = Rc::new(VecModel::<PaneRow>::default());
+    ui.set_pane_rows(ModelRc::from(pane_rows.clone()));
     let app = Rc::new(App {
         ui: ui.as_weak(),
         ctx,
+        demo,
         stack: RefCell::new(Vec::new()),
         epoch: Cell::new(0),
         loading_more: Cell::new(false),
         rows: RefCell::new(Rc::new(VecModel::default())),
-        section_models: RefCell::new(Vec::new()),
+        post_rows: RefCell::new(Vec::new()),
         images: RefCell::new(HashMap::new()),
+        filters: RefCell::new(filters),
+        side: RefCell::new(Vec::new()),
+        pane: RefCell::new(None),
+        pane_epoch: Cell::new(0),
+        pane_rows,
+        player,
+        playing: Cell::new(None),
+        duration: Cell::new(0.0),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
-    // Wires a UI callback to an App method through a weak reference.
     macro_rules! cb {
         ($on:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
             let w = Rc::downgrade(&app);
@@ -530,14 +1384,35 @@ fn main() -> anyhow::Result<()> {
             });
         }};
     }
-    cb!(on_navigate, |a, i| a.navigate(i as usize));
+    cb!(on_select_tab, |a, i| a.select_tab(i));
+    cb!(on_side_clicked, |a, i| a.side_clicked(i as usize));
+    cb!(on_side_toggle, |a, i| a.side_toggle(i as usize));
     cb!(on_go_back, |a| a.go_back());
     cb!(on_reload, |a| a.reload());
     cb!(on_search, |a, q| a.search(q.to_string()));
-    cb!(on_open, |a, s, i| a.open(s as usize, i as usize));
+    cb!(on_preset, |a, i| a.set_preset(i as usize));
+    cb!(on_toggle_type, |a, i| a.toggle_type(i as usize));
+    cb!(on_toggle_politics, |a| a.toggle_politics());
     cb!(on_load_more, |a| a.load_more());
-    cb!(on_open_in_browser, |a| open_url(&a.current_web_url()));
+    cb!(on_open_post, |a, i| a.open_post(i as usize));
+    cb!(on_open_cat, |a, i, w| a.open_cat(i as usize, w));
+    cb!(on_media_clicked, |a, p, m| a.media_clicked(p as usize, m as usize));
+    cb!(on_expand, |a, p, m| a.expand(p as usize, m as usize));
+    cb!(on_vote, |a, i| a.vote(i as usize));
+    cb!(on_chip, |a, k, i| a.chip(k, i as usize));
+    cb!(on_pane_chip, |a, _r, i| a.pane_chip(i as usize));
+    cb!(on_pane_author, |a, i| a.pane_author(i));
+    cb!(on_pane_sort_by, |a, s| a.pane_sort(s.to_string()));
+    cb!(on_pane_more, |a| a.pane_more());
+    cb!(on_pane_media, |a, i| a.pane_media(i));
+    cb!(on_close_pane, |a| a.close_pane());
+    cb!(on_open_in_browser, |a| open_url(&a.current_route().map(|r| api::feed_url(&r)).unwrap_or_default()));
+    cb!(on_open_pane_in_browser, |a| open_url(&a.pane_web_url()));
     cb!(on_open_site, |_a| open_url(api::SITE_URL));
+    cb!(on_sign_in, |a, l, p| a.sign_in(l.to_string(), p.to_string()));
+    cb!(on_verify_code, |a, c| a.verify_code(c.to_string()));
+    cb!(on_sign_out, |a| a.sign_out());
+    cb!(on_scrolled, |_a, _y, _h| ());
     cb!(on_toggle_maximize, |a| {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.set_maximized(!w.is_maximized()));
@@ -546,15 +1421,72 @@ fn main() -> anyhow::Result<()> {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.drag_window());
     });
+    {
+        let pb = ui.global::<Playback>();
+        let w = Rc::downgrade(&app);
+        pb.on_toggle_pause(move || {
+            if let Some(a) = w.upgrade()
+                && let Some(p) = &a.player
+            {
+                p.set_paused(!a.ui().global::<Playback>().get_paused());
+            }
+        });
+        let w = Rc::downgrade(&app);
+        pb.on_toggle_mute(move || {
+            if let Some(a) = w.upgrade()
+                && let Some(p) = &a.player
+            {
+                let ui = a.ui();
+                let pb = ui.global::<Playback>();
+                let m = !pb.get_muted();
+                pb.set_muted(m);
+                p.set("mute", if m { "yes" } else { "no" });
+            }
+        });
+        let w = Rc::downgrade(&app);
+        pb.on_seek(move |f| {
+            if let Some(a) = w.upgrade()
+                && let Some(p) = &a.player
+            {
+                p.seek(a.duration.get() * f as f64);
+            }
+        });
+        let w = Rc::downgrade(&app);
+        pb.on_stop(move || {
+            if let Some(a) = w.upgrade() {
+                a.stop_video();
+            }
+        });
+    }
 
-    app.navigate(start_nav);
+    // Check a saved session in the background; drop it if the site forgot it.
+    if signed_in {
+        let ctx = app.ctx.clone();
+        std::thread::spawn(move || {
+            if let Ok(None) = ctx.api.whoami() {
+                with_app(|app| {
+                    let ui = app.ui();
+                    ui.set_signed_in(false);
+                    ui.set_user_name(SharedString::new());
+                    ui.set_status("Sesja wygasła, zaloguj się ponownie.".into());
+                    let mut c = app.ctx.config.lock().unwrap();
+                    c.session = Default::default();
+                    c.save();
+                });
+            }
+        });
+    }
+
+    app.go(start);
     ui.run()?;
 
-    // Save the window size for next time.
     {
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let mut c = app.ctx.config.lock().unwrap();
         c.window = Some((size.width, size.height));
+        if ui.get_signed_in() {
+            c.session.cookies = app.ctx.api.cookies();
+        }
         c.save();
     }
     APP.with(|a| a.borrow_mut().take());

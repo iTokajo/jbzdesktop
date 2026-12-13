@@ -12,9 +12,16 @@ pub const APP_DIR_NAME: &str = "jbzdesktop";
 pub struct Config {
     /// Window size in logical pixels, restored on the next start.
     pub window: Option<(f32, f32)>,
-    /// Sidebar entry shown on start.
-    pub start_nav: usize,
-    /// Session for the site (tokens, cookies). Empty when signed out.
+    /// Top tab shown on start: 0 Główna, 1 Oczekujące, 2 Top.
+    pub start_tab: usize,
+    /// Last Top+ preset: 6h, 12h, 24h, 48h, 7d.
+    pub top_preset: String,
+    /// Enabled post types (`type[]` values); empty = all.
+    pub types: Vec<String>,
+    pub hide_politics: bool,
+    /// Expanded działy in the sidebar, by slug.
+    pub expanded: Vec<String>,
+    /// Session for the site. Empty when signed out.
     pub session: Session,
 }
 
@@ -22,15 +29,21 @@ pub struct Config {
 #[serde(default)]
 pub struct Session {
     pub user_name: String,
-    pub access_token: String,
-    pub refresh_token: String,
-    /// Unix seconds.
-    pub expires_at: u64,
+    /// jbzd.com.pl cookies (session, XSRF, remember-me). Never the password.
+    pub cookies: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { window: None, start_nav: 0, session: Session::default() }
+        Self {
+            window: None,
+            start_tab: 0,
+            top_preset: "24h".into(),
+            types: Vec::new(),
+            hide_politics: false,
+            expanded: vec!["humor".into()],
+            session: Session::default(),
+        }
     }
 }
 

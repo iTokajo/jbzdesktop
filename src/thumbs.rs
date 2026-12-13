@@ -115,7 +115,7 @@ fn worker(q: Arc<(Mutex<Queue>, Condvar)>, agent: ureq::Agent, dir: PathBuf) {
             let mut buf = Vec::with_capacity(16 * 1024);
             r.body_mut()
                 .as_reader()
-                .take(4 << 20)
+                .take(16 << 20)
                 .read_to_end(&mut buf)
                 .map_err(ureq::Error::from)?;
             Ok(buf)
@@ -135,7 +135,7 @@ fn worker(q: Arc<(Mutex<Queue>, Condvar)>, agent: ureq::Agent, dir: PathBuf) {
     }
 }
 
-/// Center-crops to the `w`:`h` aspect ratio and scales down to `w`×`h` when
+/// Crops to the `w`:`h` aspect ratio (centered, or from the top for tall targets) and scales down to `w`×`h` when
 /// the image is larger; returns the bytes to store and their file extension.
 fn shrink(bytes: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, &'static str) {
     let original_ext = ext(&bytes);
@@ -155,7 +155,9 @@ fn shrink(bytes: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, &'static str) {
     if cw == iw && ch == ih && iw <= w {
         return (bytes, original_ext);
     }
-    let cropped = img.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw.max(1), ch.max(1));
+    // Wide images are centered; tall ones (long memes) keep their top.
+    let y = if ch < ih && h > w { 0 } else { (ih - ch) / 2 };
+    let cropped = img.crop_imm((iw - cw) / 2, y, cw.max(1), ch.max(1));
     let scaled = if cw > w {
         cropped.resize_exact(w, h, image::imageops::FilterType::Triangle)
     } else {

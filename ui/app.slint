@@ -1,89 +1,170 @@
-// jbzdesktop UI. Rust owns all state; this file only draws what it is
-// given (properties and models) and reports what the user did (callbacks).
-// Row kinds and sizes are the contract with src/main.rs: change both together.
+// jbzdesktop UI. Rust owns all state; this file only draws what it is given
+// (properties and models) and reports what the user did (callbacks).
+// The look follows jbzd.com.pl's design capture (docs/api-notes.md#design):
+// dark, dense posts with title/details bars, coin counts, a vertical action
+// column and a red accent. Row kinds are the contract with src/main.rs.
 
-import { Button, LineEdit, ListView, AboutSlint } from "std-widgets.slint";
+import { LineEdit, ListView, AboutSlint, ScrollView } from "std-widgets.slint";
+import "fonts/OpenSans-Regular.ttf";
+import "fonts/OpenSans-Bold.ttf";
 
-export struct ItemData {
-    title: string,
-    subtitle: string,
-    meta: string,
-    // Short label drawn on the image (duration, "NEW").
-    badge: string,
-    thumb: image,
-    has-thumb: bool,
-    // The item has an image at all; text-only items (posts, links) draw none.
+// One media element of a post.
+// kind: 0 image, 1 video (mp4), 2 gif (looping mp4), 3 embed (opens in browser), 4 text block
+export struct MediaData {
+    kind: int,
+    image: image,
     has-image: bool,
-    // Shown on the placeholder until the image arrives.
-    letter: string,
-    // Place in its section, for open(section, index).
+    // height / width; 0 = unknown (drawn 16:9 until the video tells its size)
+    aspect: float,
+    // Text blocks: the text. Placeholders: the caption on the tile.
+    text: string,
+    red: bool,
+    large: bool,
+    // Very tall images are cut at Theme.max-media-height until "rozwiń".
+    collapsed: bool,
+    // "GIF", "YouTube", a video's length… drawn on the poster.
+    badge: string,
     index: int,
 }
 
-// One row of the page list.
-// kind: 0 section header, 1 shelf (horizontal strip), 2 grid, 3 list row,
-//       4 detail header (title, subtitle, body, image), 5 message, 6 loading
+export struct PostData {
+    index: int,
+    title: string,
+    cat: string,
+    subcat: string,
+    time: string,
+    comments: int,
+    score: string,
+    wyp: int,
+    gold: int,
+    silver: int,
+    stone: int,
+    letter: string,
+    avatar-color: color,
+    media: [MediaData],
+    selected: bool,
+}
+
+export struct ChipData {
+    label: string,
+    on: bool,
+    color: color,
+    letter: string,
+}
+
+// One row of the feed list.
+// kind: 0 section label, 5 message, 6 loading, 7 end of feed, 10 post, 11 tag chips, 12 users
 export struct RowData {
     kind: int,
     title: string,
-    body: string,
-    items: [ItemData],
-    item: ItemData,
-    section: int,
-    // kind 5: show a Retry button.
     retry: bool,
-    // Image height / width for this row's items (0.5625 = 16:9, 1 = square).
+    post: PostData,
+    chips: [ChipData],
+}
+
+// One row of the post pane.
+// kind: 0 header, 1 sort switch, 2 comment, 3 message, 4 loading, 5 more comments
+export struct PaneRow {
+    kind: int,
+    title: string,
+    text: string,
+    meta: string,
+    author: string,
+    author-color: color,
+    letter: string,
+    avatar: image,
+    has-avatar: bool,
+    score: string,
+    depth: int,
+    hidden: bool,
+    image: image,
+    has-image: bool,
+    has-video: bool,
     aspect: float,
+    chips: [ChipData],
+    index: int,
 }
 
-export struct NavData {
+// Sidebar tree entry. level 0 = top entry or dział, 1 = poddział.
+export struct SideItem {
     label: string,
-    icon: string,
+    level: int,
+    has-children: bool,
+    expanded: bool,
+    selected: bool,
+    dimmed: bool,
 }
 
-// Design tokens. Fill these from the website being desktopified (see the
-// skill's references/design.md): the app should feel like the site's own
-// desktop app. Light sites: also set the widget style in build.rs.
 export global Theme {
-    // Colors
-    out property <color> bg: #111214;          // page background
-    out property <color> panel: #18191c;       // sidebar, dialogs, status bar
-    out property <color> bar-bg: #111214;      // top bar (sites often have a colored header)
-    out property <color> bar-text: #eceef1;
-    out property <color> raised: #24262a;      // selected nav entry, image placeholders
-    out property <color> hover: #2d3035;
-    out property <color> border: #2d3035;
-    out property <color> text: #eceef1;
-    out property <color> dim: #9aa0a8;         // secondary text
-    out property <color> accent: #6e8bff;      // links, selection, progress
-    out property <color> card-bg: transparent; // card background when not hovered
-    // Type ("" = the system UI font; embed a font with `import "fonts/X.ttf";`)
-    out property <string> font-family: "";
-    out property <length> font-size: 14px;
-    out property <length> title-size: 15px;    // item titles in lists
-    out property <int> heading-weight: 700;
-    // Shape and density
-    out property <length> radius: 10px;        // cards, rows, nav entries
-    out property <length> image-radius: 8px;
-    out property <bool> card-border: false;    // bordered cards instead of flat ones
-    out property <length> card-width: 224px;
-    // Card height = image height + this (title, two text lines, padding).
-    out property <length> card-text-height: 96px;
-    out property <length> gap: 12px;
-    out property <length> list-row-height: 104px;
-    out property <length> text-row-height: 76px;
-    // Layout: the site's navigation shape.
-    out property <bool> top-nav: false;        // nav entries in the top bar instead of a sidebar
-    out property <length> sidebar-width: 210px;
-    out property <length> bar-height: 52px;
+    out property <color> bg: #252525;          // page
+    out property <color> bar-bg: #181818;      // top bar, action buttons
+    out property <color> panel: #1f1f1f;       // post title/details bars, post pane
+    out property <color> side: #1b1b1b;        // Działy sidebar
+    out property <color> raised: #313131;      // selected sidebar entry, placeholders
+    out property <color> hover: #2c2c2c;
+    out property <color> button: #3c3c3c;      // secondary buttons/chips
+    out property <color> text: #ffffff;
+    out property <color> dim: #777777;
+    out property <color> body: #d6d6d6;        // comment text
+    out property <color> accent: #c03e3f;      // the site's red
+    out property <color> red-text: #de2127;
+    out property <color> more: #141414;
+    out property <string> font-family: "Open Sans";
+    out property <length> media-width: 600px;
+    out property <length> max-media-height: 1600px;
+    out property <length> sidebar-width: 200px;
+    out property <length> pane-width: 400px;
+    out property <length> bar-height: 46px;
 }
 
-// 24x24 Material-style icon paths.
+// Material-style 24x24 icon paths.
 export global Icons {
     out property <string> back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
     out property <string> reload: "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
     out property <string> external: "M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
     out property <string> info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z";
+    out property <string> home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z";
+    out property <string> clock: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z";
+    out property <string> star: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z";
+    out property <string> dice: "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 18c-.83 0-1.5-.67-1.5-1.5S6.67 15 7.5 15s1.5.67 1.5 1.5S8.33 18 7.5 18zm0-9C6.67 9 6 8.33 6 7.5S6.67 6 7.5 6 9 6.67 9 7.5 8.33 9 7.5 9zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm0-9c-.83 0-1.5-.67-1.5-1.5S15.67 6 16.5 6s1.5.67 1.5 1.5S17.33 9 16.5 9z";
+    out property <string> comment: "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z";
+    out property <string> plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+    out property <string> play: "M8 5v14l11-7z";
+    out property <string> pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+    out property <string> volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
+    out property <string> mute: "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z";
+    out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+    out property <string> chevron-right: "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z";
+    out property <string> chevron-down: "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z";
+    out property <string> user: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+}
+
+// What the inline video player shows; set from Rust (src/main.rs).
+export global Playback {
+    // Post and media index of the active video, -1 = none.
+    in-out property <int> post: -1;
+    in-out property <int> media: -1;
+    in property <image> frame;
+    in property <bool> has-frame;
+    in property <bool> paused;
+    in property <bool> muted;
+    in property <bool> buffering;
+    in property <float> progress;
+    in property <string> time;
+    in property <string> error;
+    callback toggle-pause();
+    callback toggle-mute();
+    callback seek(float);
+    callback stop();
+}
+
+component Icon inherits Path {
+    in property <string> icon;
+    in property <color> tint: Theme.text;
+    commands: root.icon;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.tint;
 }
 
 component IconButton inherits Rectangle {
@@ -91,22 +172,21 @@ component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     in property <color> tint: Theme.text;
+    in property <length> size: 18px;
     callback clicked;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
-    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
-    Path {
-        width: 20px;
-        height: 20px;
-        commands: root.icon;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.enabled ? root.tint : root.tint.with-alpha(0.3);
+    width: 30px;
+    height: 30px;
+    border-radius: 3px;
+    background: ta.has-hover && root.enabled ? #ffffff18 : transparent;
+    Icon {
+        width: root.size;
+        height: root.size;
+        icon: root.icon;
+        tint: root.enabled ? root.tint : root.tint.with-alpha(0.3);
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -115,219 +195,416 @@ component IconButton inherits Rectangle {
     }
 }
 
-// Image with a placeholder letter and an optional badge.
-component Thumb inherits Rectangle {
-    in property <ItemData> item;
-    border-radius: Theme.image-radius;
-    clip: true;
-    background: Theme.raised;
-    if !root.item.has-thumb: Text {
-        text: root.item.letter;
-        color: Theme.dim;
-        font-size: min(root.height * 0.4, 48px);
+// Chip: the site's 12px bold buttons ("Top+", "Filtruj"), red when on.
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> outline: !root.on;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    height: 28px;
+    width: t.preferred-width + 20px;
+    border-radius: 4px;
+    background: root.on ? (ta.has-hover ? Theme.accent.brighter(0.15) : Theme.accent) : (ta.has-hover ? Theme.button : root.outline ? transparent : Theme.button);
+    border-width: root.outline && !root.on ? 1px : 0px;
+    border-color: #444444;
+    t := Text {
+        text: root.label;
+        color: root.on || ta.has-hover || !root.outline ? Theme.text : #c8c8c8;
+        font-size: 12px;
         font-weight: 700;
     }
-    if root.item.has-thumb: Image {
-        width: parent.width;
-        height: parent.height;
-        source: root.item.thumb;
-        image-fit: cover;
-    }
-    if root.item.badge != "": Rectangle {
-        x: parent.width - self.width - 6px;
-        y: parent.height - self.height - 6px;
-        width: badge-text.preferred-width + 10px;
-        height: 20px;
-        border-radius: 4px;
-        background: #000000cc;
-        badge-text := Text { text: root.item.badge; color: white; font-size: 11px; font-weight: 600; }
-    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component Card inherits Rectangle {
-    in property <ItemData> item;
-    in property <float> aspect: 0.5625;
-    callback open();
-    accessible-role: button;
-    accessible-label: root.item.title;
-    accessible-action-default => { root.open(); }
-    width: Theme.card-width;
-    height: (self.width - 12px) * root.aspect + Theme.card-text-height;
-    border-radius: Theme.radius;
-    border-width: Theme.card-border ? 1px : 0px;
-    border-color: Theme.border;
-    background: ta.has-hover ? Theme.hover : Theme.card-bg;
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
-    VerticalLayout {
-        padding: 6px;
-        spacing: 4px;
-        Thumb { item: root.item; height: (root.width - 12px) * root.aspect; }
-        Text {
-            text: root.item.title;
-            color: Theme.text;
-            font-size: 13px;
-            font-weight: 600;
+component Coin inherits HorizontalLayout {
+    in property <color> fill;
+    in property <int> count;
+    spacing: 3px;
+    visible: root.count > 0;
+    Rectangle {
+        y: (parent.height - 11px) / 2;
+        width: 11px;
+        height: 11px;
+        border-radius: 5.5px;
+        background: root.fill;
+        border-width: 1px;
+        border-color: #00000066;
+    }
+    Text { text: root.count; color: #dddddd; font-size: 11px; vertical-alignment: center; }
+}
+
+// A round play button drawn on video posters.
+component PlayBadge inherits Rectangle {
+    width: 64px;
+    height: 64px;
+    border-radius: self.width / 2;
+    background: #000000aa;
+    border-width: 2px;
+    border-color: #ffffffcc;
+    Icon { x: parent.width * 0.28; width: parent.width / 2; height: parent.height / 2; icon: Icons.play; }
+}
+
+// One media element of a post, at the feed's media width.
+component MediaView inherits Rectangle {
+    in property <MediaData> m;
+    in property <int> post-index;
+    in property <length> w;
+    callback clicked(int);
+    callback expand(int);
+
+    property <bool> active: Playback.post == root.post-index && Playback.media == root.m.index;
+    property <float> shown-aspect: root.m.aspect > 0 ? root.m.aspect : 0.5625;
+    property <length> natural: root.w * root.shown-aspect;
+    property <bool> cut: root.m.kind == 0 && root.m.collapsed && root.natural > Theme.max-media-height;
+    property <length> media-height: root.cut ? Theme.max-media-height : root.natural;
+
+    width: root.w;
+    height: root.m.kind == 4 ? txt.preferred-height + (root.m.large ? 20px : 14px)
+        : root.cut ? root.media-height + 46px
+        : root.media-height;
+
+    // Text block (red/bold like the site's "article-description").
+    if root.m.kind == 4: Rectangle { background: Theme.panel; }
+    txt := Text {
+        visible: root.m.kind == 4;
+        x: 12px;
+        width: root.w - 24px;
+        y: (root.m.large ? 10px : 7px);
+        text: root.m.kind == 4 ? root.m.text : "";
+        color: root.m.red ? Theme.red-text : Theme.text;
+        font-size: root.m.large ? 17px : 14px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+
+    // Image, poster or placeholder.
+    if root.m.kind != 4: Rectangle {
+        y: 0;
+        height: root.media-height;
+        background: Theme.raised;
+        clip: true;
+        if !root.m.has-image && !root.active: Text {
+            width: parent.width - 40px;
+            text: root.m.text;
+            color: #ffffff66;
+            font-size: 20px;
+            font-weight: 700;
             wrap: word-wrap;
-            overflow: elide;
-            max-height: 36px;
+            horizontal-alignment: center;
         }
-        if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.dim; font-size: 12px; overflow: elide; }
-        if root.item.meta != "": Text { text: root.item.meta; color: Theme.dim; font-size: 12px; overflow: elide; }
-        Rectangle { vertical-stretch: 1; }
-    }
-}
-
-// Image left, text right.
-component ListRow inherits Rectangle {
-    in property <ItemData> item;
-    in property <float> aspect: 0.5625;
-    callback open();
-    accessible-role: button;
-    accessible-label: root.item.title;
-    accessible-action-default => { root.open(); }
-    border-radius: Theme.radius;
-    border-width: Theme.card-border ? 1px : 0px;
-    border-color: Theme.border;
-    background: ta.has-hover ? Theme.hover : Theme.card-bg;
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
-    HorizontalLayout {
-        padding: 6px;
-        spacing: 14px;
-        if root.item.has-image: Thumb { item: root.item; width: clamp(90px / root.aspect, 90px, 160px); height: 90px; }
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            Text {
-                text: root.item.title;
-                color: Theme.text;
-                font-size: Theme.title-size;
-                font-weight: 600;
-                wrap: word-wrap;
-                overflow: elide;
-                max-height: 40px;
+        if root.m.has-image && !(root.active && Playback.has-frame): Image {
+            y: 0;
+            width: parent.width;
+            height: root.media-height;
+            source: root.m.image;
+            image-fit: fill;
+        }
+        if root.active && Playback.has-frame: Rectangle {
+            background: black;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: Playback.frame;
+                image-fit: contain;
             }
-            if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.dim; font-size: 13px; overflow: elide; }
-            if root.item.meta != "": Text { text: root.item.meta; color: Theme.dim; font-size: 13px; overflow: elide; }
+        }
+        // Click: play/pause videos and GIFs, open embeds, open the post for images.
+        accessible-role: button;
+        accessible-label: root.m.kind == 0 ? "Obrazek" : root.m.kind == 3 ? "Otwórz wideo w przeglądarce" : root.active ? "Pauza" : "Odtwórz";
+        accessible-action-default => { root.clicked(root.m.index); }
+        TouchArea {
+            mouse-cursor: root.m.kind == 0 ? default : pointer;
+            clicked => { root.clicked(root.m.index); }
+        }
+        if (root.m.kind == 1 || root.m.kind == 2 || root.m.kind == 3) && !root.active: PlayBadge { }
+        if root.m.badge != "" && !root.active: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 8px;
+            width: b.preferred-width + 12px;
+            height: 20px;
+            border-radius: 3px;
+            background: #000000cc;
+            b := Text { text: root.m.badge; color: white; font-size: 11px; font-weight: 700; }
+        }
+        if root.active && Playback.buffering && !Playback.has-frame: Text { text: "Ładowanie…"; color: white; font-size: 13px; }
+        if root.active && Playback.error != "": Text { width: parent.width - 40px; text: Playback.error; color: white; font-size: 13px; wrap: word-wrap; horizontal-alignment: center; }
+        // Controls bar for videos with sound (GIFs just loop).
+        if root.active && root.m.kind == 1: Rectangle {
+            y: parent.height - 34px;
+            height: 34px;
+            background: #000000b0;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 8px;
+                IconButton { y: 2px; label: Playback.paused ? "Odtwórz" : "Pauza"; icon: Playback.paused ? Icons.play : Icons.pause; clicked => { Playback.toggle-pause(); } }
+                Text { text: Playback.time; color: white; font-size: 12px; vertical-alignment: center; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: #555555;
+                        Rectangle { x: 0; width: parent.width * Playback.progress; border-radius: 2px; background: Theme.accent; }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Playback.seek(self.mouse-x / self.width); }
+                    }
+                }
+                IconButton { y: 2px; label: Playback.muted ? "Włącz dźwięk" : "Wycisz"; icon: Playback.muted ? Icons.mute : Icons.volume; clicked => { Playback.toggle-mute(); } }
+                IconButton { y: 2px; label: "Zatrzymaj"; icon: Icons.close; clicked => { Playback.stop(); } }
+            }
+        }
+    }
+
+    // "Obrazek zwinięty" bar for very tall images.
+    if root.cut: Rectangle {
+        y: root.media-height;
+        height: 46px;
+        background: Theme.more;
+        accessible-role: button;
+        accessible-label: "Rozwiń obrazek";
+        accessible-action-default => { root.expand(root.m.index); }
+        Text { text: "Obrazek zwinięty, kliknij aby rozwinąć ▼"; color: Theme.text; font-size: 14px; font-weight: 700; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.expand(root.m.index); } }
+    }
+}
+
+// One post, as on the site: avatar | title bar, details bar, media | action column.
+component PostRow inherits Rectangle {
+    in property <PostData> post;
+    in property <length> media-w;
+    callback open-post(int);
+    callback open-cat(int, int);
+    callback media-clicked(int, int);
+    callback expand(int, int);
+    callback vote(int);
+
+    height: col.preferred-height + 26px;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 12px;
+        padding-bottom: 26px;
+        // Avatar tile (the feed HTML has no authors, so a letter tile).
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 2px;
+                background: root.post.avatar-color;
+                Text { text: root.post.letter; color: white; font-size: 15px; font-weight: 700; }
+            }
+        }
+        col := VerticalLayout {
+            width: root.media-w;
+            alignment: start;
+            // Title bar
+            Rectangle {
+                background: root.post.selected ? #2a2222 : Theme.panel;
+                border-width: root.post.selected ? 1px : 0;
+                border-color: Theme.accent;
+                accessible-role: button;
+                accessible-label: root.post.title;
+                accessible-action-default => { root.open-post(root.post.index); }
+                tta := TouchArea { mouse-cursor: pointer; clicked => { root.open-post(root.post.index); } }
+                VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 5px;
+                    padding-bottom: 4px;
+                    spacing: 2px;
+                    Text {
+                        text: root.post.title;
+                        color: tta.has-hover ? #dddddd : Theme.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 9px;
+                        height: 14px;
+                        Coin { fill: #d9453f; count: root.post.wyp; }
+                        Coin { fill: #e7b934; count: root.post.gold; }
+                        Coin { fill: #c9d3dc; count: root.post.silver; }
+                        Coin { fill: #8c8c8c; count: root.post.stone; }
+                    }
+                }
+            }
+            // Details bar: Dział › Poddział, time, comments.
+            Rectangle {
+                height: 25px;
+                background: Theme.panel;
+                Rectangle { y: 0; height: 1px; background: #191919; }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    if root.post.cat != "": Text {
+                        text: root.post.cat;
+                        color: c1.has-hover ? Theme.accent : Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: root.post.cat;
+                        accessible-action-default => { root.open-cat(root.post.index, 0); }
+                        c1 := TouchArea { mouse-cursor: pointer; clicked => { root.open-cat(root.post.index, 0); } }
+                    }
+                    if root.post.subcat != "": Text { text: "›"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    if root.post.subcat != "": Text {
+                        text: root.post.subcat;
+                        color: c2.has-hover ? Theme.accent : Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: root.post.subcat;
+                        accessible-action-default => { root.open-cat(root.post.index, 1); }
+                        c2 := TouchArea { mouse-cursor: pointer; clicked => { root.open-cat(root.post.index, 1); } }
+                    }
+                    Text { text: root.post.time; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Icon { y: (parent.height - 13px) / 2; width: 13px; height: 13px; icon: Icons.comment; tint: #bbbbbb; }
+                    Text {
+                        text: root.post.comments;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: root.post.comments + " komentarzy";
+                        accessible-action-default => { root.open-post(root.post.index); }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-post(root.post.index); } }
+                    }
+                }
+            }
+            for m in root.post.media: MediaView {
+                m: m;
+                w: root.media-w;
+                post-index: root.post.index;
+                clicked(i) => { root.media-clicked(root.post.index, i); }
+                expand(i) => { root.expand(root.post.index, i); }
+            }
+        }
+        // Action column: comments, score, the red "+".
+        VerticalLayout {
+            alignment: end;
+            spacing: 6px;
+            width: 51px;
+            Rectangle {
+                height: 45px;
+                border-radius: 2px;
+                background: ca.has-hover ? #262626 : Theme.bar-bg;
+                accessible-role: button;
+                accessible-label: "Komentarze";
+                accessible-action-default => { root.open-post(root.post.index); }
+                Icon { width: 20px; height: 20px; icon: Icons.comment; tint: #dddddd; }
+                ca := TouchArea { mouse-cursor: pointer; clicked => { root.open-post(root.post.index); } }
+            }
+            Text { text: root.post.score; color: Theme.text; font-size: 13px; horizontal-alignment: center; height: 22px; vertical-alignment: center; }
+            Rectangle {
+                height: 45px;
+                border-radius: 2px;
+                background: va.has-hover ? Theme.accent.brighter(0.15) : Theme.accent;
+                accessible-role: button;
+                accessible-label: "Plus";
+                accessible-action-default => { root.vote(root.post.index); }
+                Icon { width: 24px; height: 24px; icon: Icons.plus; }
+                va := TouchArea { mouse-cursor: pointer; clicked => { root.vote(root.post.index); } }
+            }
         }
     }
 }
 
-component ContentRow inherits Rectangle {
+component FeedRow inherits Rectangle {
     in property <RowData> data;
-    callback open(int, int);
-    callback open-in-browser();
+    in property <length> media-w;
+    callback open-post(int);
+    callback open-cat(int, int);
+    callback media-clicked(int, int);
+    callback expand(int, int);
+    callback vote(int);
+    callback chip(int, int);
     callback retry();
 
-    property <int> grid-cols: max(1, floor((self.width + Theme.gap) / (Theme.card-width + Theme.gap)));
-    property <length> grid-card-width: (self.width - (grid-cols - 1) * Theme.gap) / grid-cols;
-    property <length> grid-row-height: (grid-card-width - 12px) * data.aspect + Theme.card-text-height + Theme.gap;
-    // Detail header: the texts below are always present (hidden for other
-    // kinds) so their wrapped heights can size the row.
-    property <length> header-image-height: data.item.has-thumb ? min(self.width * 0.5, 480px) * 9 / 16 + 16px : 0px;
-    property <length> header-height: header-image-height + d-title.height + d-sub.height + d-body.height + 32px + 48px;
+    property <int> per-line: 5;
 
-    height: data.kind == 0 ? 48px
-        : data.kind == 1 ? (Theme.card-width - 12px) * data.aspect + Theme.card-text-height + 8px
-        : data.kind == 2 ? ceil(data.items.length / grid-cols) * grid-row-height
-        : data.kind == 3 ? (data.item.has-image ? Theme.list-row-height : Theme.text-row-height)
-        : data.kind == 4 ? header-height
-        : data.kind == 5 ? 120px
-        : 64px;
+    height: data.kind == 10 ? post-row.height
+        : data.kind == 0 ? 34px
+        : data.kind == 5 ? 140px
+        : data.kind == 11 ? ceil(data.chips.length / root.per-line) * 34px + 6px
+        : data.kind == 12 ? 44px
+        : 60px;
 
-    // 0: section header
-    if data.kind == 0: Text {
-        x: 6px;
-        y: parent.height - self.height - 8px;
-        text: data.title;
-        color: Theme.text;
-        font-size: 20px;
-        font-weight: Theme.heading-weight;
+    post-row := PostRow {
+        visible: data.kind == 10;
+        x: 0;
+        width: parent.width;
+        post: data.post;
+        media-w: root.media-w;
+        open-post(i) => { root.open-post(i); }
+        open-cat(i, w) => { root.open-cat(i, w); }
+        media-clicked(p, m) => { root.media-clicked(p, m); }
+        expand(p, m) => { root.expand(p, m); }
+        vote(i) => { root.vote(i); }
     }
 
-    // 1: shelf
-    if data.kind == 1: Flickable {
-        content-width: data.items.length * (Theme.card-width + Theme.gap);
-        HorizontalLayout {
-            spacing: Theme.gap;
-            alignment: start;
-            for it in data.items: Card {
-                aspect: data.aspect;
-                item: it;
-                open => { root.open(data.section, it.index); }
+    if data.kind == 0: Text {
+        x: 52px;
+        y: parent.height - self.height - 6px;
+        text: data.title;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+    }
+
+    // Tag chips (search results).
+    if data.kind == 11: Rectangle {
+        x: 52px;
+        width: root.media-w;
+        for c[i] in data.chips: Chip {
+            x: mod(i, root.per-line) * (root.media-w / root.per-line);
+            y: floor(i / root.per-line) * 34px;
+            label: c.label;
+            on: false;
+            outline: false;
+            clicked => { root.chip(11, i); }
+        }
+    }
+
+    if data.kind == 12: HorizontalLayout {
+        x: 52px;
+        spacing: 18px;
+        alignment: start;
+        for u[i] in data.chips: HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                y: (parent.height - 28px) / 2;
+                width: 28px;
+                height: 28px;
+                border-radius: 2px;
+                background: u.color;
+                Text { text: u.letter; color: white; font-size: 12px; font-weight: 700; }
+            }
+            Text {
+                text: u.label;
+                color: ua.has-hover ? Theme.accent : Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                accessible-role: button;
+                accessible-label: u.label;
+                accessible-action-default => { root.chip(12, i); }
+                ua := TouchArea { mouse-cursor: pointer; clicked => { root.chip(12, i); } }
             }
         }
     }
 
-    // 2: grid, as many cards across as fit
-    if data.kind == 2: Rectangle {
-        for it[i] in data.items: Card {
-            aspect: data.aspect;
-            x: mod(i, root.grid-cols) * (root.grid-card-width + Theme.gap);
-            y: floor(i / root.grid-cols) * root.grid-row-height;
-            width: root.grid-card-width;
-            height: root.grid-row-height - Theme.gap;
-            item: it;
-            open => { root.open(data.section, it.index); }
-        }
-    }
-
-    // 3: list row
-    if data.kind == 3: ListRow {
-        aspect: data.aspect;
-        width: min(parent.width, 1000px);
-        x: 0;
-        item: data.item;
-        open => { root.open(data.section, data.item.index); }
-    }
-
-    // 4: detail header
-    if data.kind == 4 && data.item.has-thumb: Thumb {
-        x: 6px;
-        y: 8px;
-        width: min(root.width * 0.5, 480px);
-        height: self.width * 9 / 16;
-        item: data.item;
-    }
-    d-title := Text {
-        visible: data.kind == 4;
-        x: 6px;
-        y: root.header-image-height + 8px;
-        width: min(root.width - 12px, 900px);
-        text: data.kind == 4 ? data.title : "";
-        color: Theme.text;
-        font-size: 24px;
-        font-weight: 700;
-        wrap: word-wrap;
-    }
-    d-sub := Text {
-        visible: data.kind == 4;
-        x: 6px;
-        y: d-title.y + d-title.height + 6px;
-        width: d-title.width;
-        text: data.kind == 4 ? data.item.subtitle : "";
-        color: Theme.dim;
-        font-size: 14px;
-        wrap: word-wrap;
-    }
-    d-body := Text {
-        visible: data.kind == 4;
-        x: 6px;
-        y: d-sub.y + d-sub.height + 14px;
-        width: d-title.width;
-        text: data.kind == 4 ? data.body : "";
-        color: Theme.text;
-        font-size: 15px;
-        wrap: word-wrap;
-    }
-    if data.kind == 4: HorizontalLayout {
-        x: 6px;
-        y: d-body.y + d-body.height + 16px;
-        height: 32px;
-        alignment: start;
-        Button { text: "Open in browser"; clicked => { root.open-in-browser(); } }
-    }
-
-    // 5: message (empty page, error)
     if data.kind == 5: VerticalLayout {
         alignment: center;
         spacing: 12px;
@@ -340,56 +617,282 @@ component ContentRow inherits Rectangle {
         }
         if data.retry: HorizontalLayout {
             alignment: center;
-            Button { text: "Retry"; clicked => { root.retry(); } }
+            Chip { label: "Spróbuj ponownie"; on: true; clicked => { root.retry(); } }
+        }
+    }
+    if data.kind == 6: Text { text: "Ładowanie…"; color: Theme.dim; }
+    if data.kind == 7: Text { text: "To już wszystko."; color: Theme.dim; }
+}
+
+// One row of the post pane.
+component PaneItem inherits Rectangle {
+    in property <PaneRow> data;
+    in property <string> sort;
+    callback chip(int);
+    callback author();
+    callback sort-by(string);
+    callback more();
+    callback open-media(int);
+
+    property <length> avatar-x: 16px + min(data.depth, 4) * 22px;
+    property <length> text-x: root.avatar-x + 40px;
+    property <length> text-w: root.width - root.text-x - 44px;
+    property <length> img-w: min(root.text-w, 260px);
+
+    height: data.kind == 0 ? head.preferred-height + 1px
+        : data.kind == 1 ? 44px
+        : data.kind == 2 ? max(50px, c-text.y + c-text.height + (data.has-image || data.has-video ? root.img-w * data.aspect + 8px : 0px) + 12px)
+        : data.kind == 5 ? 52px
+        : 90px;
+
+    if data.kind == 0: Rectangle { y: parent.height - 1px; height: 1px; background: #2b2b2b; }
+    head := VerticalLayout {
+        visible: data.kind == 0;
+        padding: 16px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        Text {
+            text: data.kind == 0 ? data.title : "";
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: data.author;
+                color: aa.has-hover ? Theme.text : data.author-color;
+                font-size: 12px;
+                font-weight: 700;
+                accessible-role: button;
+                accessible-label: data.author;
+                accessible-action-default => { root.author(); }
+                aa := TouchArea { mouse-cursor: pointer; clicked => { root.author(); } }
+            }
+            Text { text: data.meta; color: Theme.dim; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+        }
+        // Tags, 3 per line.
+        Rectangle {
+            height: data.kind == 0 ? ceil(data.chips.length / 3) * 22px : 0px;
+            for t[i] in data.chips: Text {
+                x: mod(i, 3) * (parent.width / 3);
+                y: floor(i / 3) * 22px;
+                width: parent.width / 3 - 6px;
+                text: t.label;
+                color: ta.has-hover ? Theme.accent : #9a9a9a;
+                font-size: 12px;
+                overflow: elide;
+                accessible-role: button;
+                accessible-label: t.label;
+                accessible-action-default => { root.chip(i); }
+                ta := TouchArea { mouse-cursor: pointer; clicked => { root.chip(i); } }
+            }
         }
     }
 
-    // 6: loading more
-    if data.kind == 6: Text { text: "Loading…"; color: Theme.dim; }
+    if data.kind == 1: Rectangle {
+        Rectangle { y: parent.height - 1px; height: 1px; background: #2b2b2b; }
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 14px;
+            Text { text: data.title; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            for s in [{ key: "best", label: "najlepsze" }, { key: "newest", label: "najnowsze" }]: Rectangle {
+                width: st.preferred-width;
+                accessible-role: button;
+                accessible-label: s.label;
+                accessible-action-default => { root.sort-by(s.key); }
+                st := Text {
+                    text: s.label;
+                    color: root.sort == s.key ? Theme.text : sa.has-hover ? #bbbbbb : Theme.dim;
+                    font-size: 13px;
+                    font-weight: root.sort == s.key ? 700 : 400;
+                }
+                if root.sort == s.key: Rectangle { y: parent.height - 13px; height: 2px; background: Theme.accent; }
+                sa := TouchArea { mouse-cursor: pointer; clicked => { root.sort-by(s.key); } }
+            }
+        }
+    }
+
+    // Comment: avatar, nick in the user's colour, time, text, score.
+    if data.kind == 2: Rectangle {
+        x: root.avatar-x;
+        y: 10px;
+        width: 30px;
+        height: 30px;
+        border-radius: 2px;
+        clip: true;
+        background: data.author-color.darker(0.35);
+        if !data.has-avatar: Text { text: data.letter; color: white; font-size: 12px; font-weight: 700; }
+        if data.has-avatar: Image { width: parent.width; height: parent.height; source: data.avatar; image-fit: cover; }
+    }
+    if data.kind == 2: HorizontalLayout {
+        x: root.text-x;
+        y: 9px;
+        width: root.text-w;
+        height: 18px;
+        spacing: 5px;
+        alignment: start;
+        Text {
+            text: data.author;
+            color: na.has-hover ? Theme.text : data.author-color;
+            font-size: 13px;
+            font-weight: 700;
+            accessible-role: button;
+            accessible-label: data.author;
+            accessible-action-default => { root.author(); }
+            na := TouchArea { mouse-cursor: pointer; clicked => { root.author(); } }
+        }
+        Text { text: data.meta; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+    }
+    if data.kind == 2: Text {
+        x: root.width - 16px - self.width;
+        y: 10px;
+        text: data.score;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    c-text := Text {
+        visible: data.kind == 2;
+        x: root.text-x;
+        y: 29px;
+        width: root.text-w;
+        text: data.kind == 2 ? (data.hidden ? "Komentarz ukryty: zaloguj się, aby go zobaczyć" : data.text) : "";
+        color: data.hidden ? Theme.dim : Theme.body;
+        font-size: data.hidden ? 12px : 13px;
+        font-italic: data.hidden;
+        wrap: word-wrap;
+    }
+    if data.kind == 2 && (data.has-image || data.has-video): Rectangle {
+        x: root.text-x;
+        y: c-text.y + c-text.height + 6px;
+        width: root.img-w;
+        height: root.img-w * data.aspect;
+        border-radius: 2px;
+        clip: true;
+        background: Theme.raised;
+        if data.has-image: Image { width: parent.width; height: parent.height; source: data.image; image-fit: cover; }
+        if data.has-video: PlayBadge { width: 40px; height: 40px; }
+        accessible-role: button;
+        accessible-label: "Otwórz załącznik";
+        accessible-action-default => { root.open-media(data.index); }
+        TouchArea { mouse-cursor: pointer; clicked => { root.open-media(data.index); } }
+    }
+
+    if data.kind == 3: Text {
+        x: 16px;
+        width: parent.width - 32px;
+        text: data.title;
+        color: Theme.dim;
+        font-size: 13px;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if data.kind == 4: Text { text: "Ładowanie komentarzy…"; color: Theme.dim; font-size: 13px; }
+    if data.kind == 5: HorizontalLayout {
+        alignment: center;
+        padding: 10px;
+        Chip { label: "Więcej komentarzy"; on: false; outline: false; clicked => { root.more(); } }
+    }
 }
 
 export component AppWindow inherits Window {
     title: "jbzdesktop";
     icon: @image-url("../assets/icon/icon-256.png");
-    preferred-width: 1200px;
-    preferred-height: 780px;
-    min-width: 720px;
-    min-height: 480px;
+    preferred-width: 1360px;
+    preferred-height: 860px;
+    min-width: 820px;
+    min-height: 520px;
     background: Theme.bg;
-    default-font-size: Theme.font-size;
+    default-font-size: 14px;
     default-font-family: Theme.font-family;
 
-    // macOS: content extends under a transparent title bar (set in main.rs).
     in property <bool> inline-titlebar;
     callback drag-window();
     callback toggle-maximize();
 
     in property <string> app-version;
     in property <string> site-url;
-    in property <[NavData]> nav;
-    in property <int> nav-selected: 0;
+    // 0 Główna, 1 Oczekujące, 2 Top, 3 Losowe; -1 none (dział, tag, search…)
+    in property <int> tab: 0;
+    in property <bool> signed-in;
+    in property <string> user-name;
+    in property <[SideItem]> side;
     in property <string> page-title;
     in property <bool> can-go-back;
+    in property <bool> show-presets;
+    in property <bool> show-filters: true;
+    in property <[ChipData]> presets;
+    in property <[ChipData]> types;
+    in property <bool> hide-politics;
     in property <[RowData]> rows;
     in property <bool> loading;
     in property <string> status;
     in-out property <bool> show-about;
 
-    callback navigate(int);
+    // Post pane
+    in-out property <bool> pane-open;
+    in property <[PaneRow]> pane-rows;
+    in property <string> pane-sort: "best";
+
+    // Sign-in dialog: 0 hidden, 1 login + password, 2 2FA code
+    in-out property <int> signin-step;
+    in property <string> signin-error;
+    in property <bool> signin-busy;
+
+    callback select-tab(int);
+    callback side-clicked(int);
+    callback side-toggle(int);
     callback go-back();
     callback reload();
     callback search(string);
-    callback open(int, int);
+    callback preset(int);
+    callback toggle-type(int);
+    callback toggle-politics();
     callback load-more();
+    callback open-post(int);
+    callback open-cat(int, int);
+    callback media-clicked(int, int);
+    callback expand(int, int);
+    callback vote(int);
+    callback chip(int, int);
+    callback pane-chip(int, int);
+    callback pane-author(int);
+    callback pane-sort-by(string);
+    callback pane-more();
+    callback pane-media(int);
+    callback close-pane();
     callback open-in-browser();
+    callback open-pane-in-browser();
     callback open-site();
+    callback sign-in(string, string);
+    callback verify-code(string);
+    callback sign-out();
+    callback scrolled(length, length);
 
-    // Rust calls this to reset the list to the top on a new page.
     public function scroll-to-top() { list.content-y = 0; }
+    public function scroll-by(dy: length) {
+        list.content-y = max(min(0px, list.content-y - dy), list.visible-height - list.content-height);
+    }
+    public function clear-signin() { login-box.text = ""; pass-box.text = ""; code-box.text = ""; }
+
+    // The pane sits beside the feed when there is room, over it otherwise.
+    property <bool> pane-beside: root.width >= Theme.sidebar-width + 760px + Theme.pane-width;
+    property <length> feed-width: root.width - Theme.sidebar-width - (root.pane-open && root.pane-beside ? Theme.pane-width : 0px);
+    // Media are 600px like on the site, narrower only when the window is.
+    property <length> media-w: min(Theme.media-width, root.feed-width - 52px - 63px - 40px);
+    property <length> feed-x: max(16px, (root.feed-width - (root.media-w + 52px + 63px)) / 2);
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
+            if (root.signin-step > 0) {
+                if (e.text == Key.Escape) { root.signin-step = 0; return accept; }
+                return reject;
+            }
             if (e.modifiers.control || e.modifiers.meta) {
                 if (e.text == "l" || e.text == "f") { search-box.focus(); return accept; }
                 if (e.text == "r") { root.reload(); return accept; }
@@ -397,170 +900,331 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (e.modifiers.alt && e.text == Key.LeftArrow) { root.go-back(); return accept; }
-            if (e.text == Key.Escape) { root.show-about = false; return accept; }
+            if (e.text == Key.Escape) {
+                if (root.show-about) { root.show-about = false; } else if (root.pane-open) { root.close-pane(); }
+                return accept;
+            }
             if (e.text == Key.Backspace) { root.go-back(); return accept; }
+            if (e.text == "j") { root.scroll-by(list.visible-height * 0.85); return accept; }
+            if (e.text == "k") { root.scroll-by(-list.visible-height * 0.85); return accept; }
+            if (e.text == Key.DownArrow) { root.scroll-by(80px); return accept; }
+            if (e.text == Key.UpArrow) { root.scroll-by(-80px); return accept; }
+            if (e.text == " ") {
+                if (Playback.post >= 0) { Playback.toggle-pause(); } else { root.scroll-by(list.visible-height * 0.85); }
+                return accept;
+            }
             reject
         }
 
-        HorizontalLayout {
-            // ------------------------------------------------------ sidebar
-            if !Theme.top-nav: Rectangle {
-                width: Theme.sidebar-width;
-                background: Theme.panel;
+        VerticalLayout {
+            // ------------------------------------------------------ top bar
+            Rectangle {
+                height: Theme.bar-height;
+                background: Theme.bar-bg;
                 TouchArea {
                     moved => { if (self.pressed && root.inline-titlebar) { root.drag-window(); } }
                     double-clicked => { if (root.inline-titlebar) { root.toggle-maximize(); } }
                 }
-                VerticalLayout {
-                    padding: 10px;
-                    padding-top: root.inline-titlebar ? 44px : 14px;
+                HorizontalLayout {
+                    padding-left: root.inline-titlebar ? 80px : 12px;
+                    padding-right: 12px;
                     spacing: 2px;
+                    IconButton { y: 8px; label: "Wstecz"; icon: Icons.back; enabled: root.can-go-back; clicked => { root.go-back(); } }
+                    IconButton { y: 8px; label: "Odśwież"; icon: Icons.reload; clicked => { root.reload(); } }
+                    Rectangle { width: 8px; }
+                    // Wordmark: own text, not the site's logo.
                     HorizontalLayout {
-                        padding-left: 10px;
-                        Text {
-                            text: "jbzdesktop";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 800;
-                            height: 40px;
-                            vertical-alignment: center;
-                        }
+                        Text { text: "jbz"; color: Theme.text; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                        Text { text: "desktop"; color: Theme.accent; font-size: 17px; font-weight: 700; vertical-alignment: center; }
                     }
-                    for n[i] in root.nav: Rectangle {
-                        height: 38px;
-                        border-radius: Theme.radius;
+                    Rectangle { width: 18px; }
+                    for t[i] in [
+                        { label: "Główna", icon: Icons.home },
+                        { label: "Oczekujące", icon: Icons.clock },
+                        { label: "Top", icon: Icons.star },
+                        { label: "Losowe", icon: Icons.dice },
+                    ]: Rectangle {
+                        visible: i < 3 || root.signed-in;
+                        width: i < 3 || root.signed-in ? tl.preferred-width + 24px : 0px;
                         accessible-role: button;
-                        accessible-label: n.label;
-                        accessible-action-default => { root.navigate(i); }
-                        background: i == root.nav-selected ? Theme.raised : nta.has-hover ? Theme.hover : transparent;
-                        nta := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(i); } }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            spacing: 12px;
-                            alignment: start;
-                            Path {
-                                width: 20px;
-                                height: 20px;
-                                y: (parent.height - self.height) / 2;
-                                commands: n.icon;
-                                viewbox-width: 24;
-                                viewbox-height: 24;
-                                fill: i == root.nav-selected ? Theme.accent : Theme.dim;
-                            }
-                            Text { text: n.label; color: Theme.text; vertical-alignment: center; }
+                        accessible-label: t.label;
+                        accessible-action-default => { root.select-tab(i); }
+                        background: tta.has-hover ? #ffffff10 : transparent;
+                        tta := TouchArea { mouse-cursor: pointer; clicked => { root.select-tab(i); } }
+                        tl := HorizontalLayout {
+                            x: 12px;
+                            spacing: 6px;
+                            Icon { y: (parent.height - 15px) / 2; width: 15px; height: 15px; icon: t.icon; tint: root.tab == i ? Theme.text : #dddddd; }
+                            Text { text: t.label; color: Theme.text; font-weight: root.tab == i ? 700 : 400; vertical-alignment: center; }
+                        }
+                        if root.tab == i: Rectangle { y: parent.height - 3px; height: 3px; background: Theme.accent; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    search-box := LineEdit {
+                        y: (Theme.bar-height - 32px) / 2;
+                        width: 260px;
+                        height: 32px;
+                        font-size: 13px;
+                        placeholder-text: "Szukaj obrazków, tagów, ludzi";
+                        accepted(q) => {
+                            if (q != "") { root.search(q); }
+                            keys.focus();
                         }
                     }
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        alignment: start;
-                        IconButton { label: "About"; icon: Icons.info; clicked => { root.show-about = true; } }
+                    Rectangle { width: 8px; }
+                    // Account: name + sign out, or sign in.
+                    Rectangle {
+                        width: acct.preferred-width + 20px;
+                        background: aca.has-hover ? #ffffff10 : transparent;
+                        accessible-role: button;
+                        accessible-label: root.signed-in ? "Wyloguj " + root.user-name : "Zaloguj się";
+                        accessible-action-default => { if (root.signed-in) { root.sign-out(); } else { root.signin-step = 1; } }
+                        aca := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { if (root.signed-in) { root.sign-out(); } else { root.signin-step = 1; } }
+                        }
+                        acct := HorizontalLayout {
+                            x: 10px;
+                            spacing: 6px;
+                            Icon { y: (parent.height - 16px) / 2; width: 16px; height: 16px; icon: Icons.user; tint: root.signed-in ? Theme.accent : #dddddd; }
+                            Text {
+                                text: root.signed-in ? (aca.has-hover ? "Wyloguj" : root.user-name) : "Zaloguj się";
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
+                    IconButton { y: 8px; label: "O aplikacji"; icon: Icons.info; clicked => { root.show-about = true; } }
+                }
+                if root.loading: Rectangle {
+                    y: parent.height - 2px;
+                    height: 2px;
+                    background: Theme.accent;
                 }
             }
 
-            // ------------------------------------------------------ main
-            VerticalLayout {
-                // Top bar; empty space drags the window when the title bar is hidden.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // -------------------------------------------------- sidebar
                 Rectangle {
-                    height: Theme.bar-height;
-                    background: Theme.bar-bg;
-                    TouchArea {
-                        moved => { if (self.pressed && root.inline-titlebar) { root.drag-window(); } }
-                        double-clicked => { if (root.inline-titlebar) { root.toggle-maximize(); } }
-                    }
-                    HorizontalLayout {
-                        // Leave room for the macOS traffic lights when there's no sidebar.
-                        padding-left: Theme.top-nav && root.inline-titlebar ? 80px : 12px;
-                        padding-right: 12px;
-                        spacing: 6px;
-                        alignment: stretch;
-                        // Top navigation (Theme.top-nav): app name + nav entries as tabs.
-                        if Theme.top-nav: Text {
-                            text: "jbzdesktop";
-                            color: Theme.bar-text;
-                            font-size: 17px;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                        }
-                        if Theme.top-nav: Rectangle { width: 12px; }
-                        if Theme.top-nav: HorizontalLayout {
-                            spacing: 2px;
-                            for n[i] in root.nav: Rectangle {
-                                width: tab-text.preferred-width + 20px;
+                    width: Theme.sidebar-width;
+                    background: Theme.side;
+                    ScrollView {
+                        VerticalLayout {
+                            padding-top: 6px;
+                            padding-bottom: 10px;
+                            alignment: start;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                height: 30px;
+                                Text {
+                                    text: "DZIAŁY";
+                                    color: Theme.dim;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            for s[i] in root.side: Rectangle {
+                                height: s.level == 0 ? 30px : 26px;
+                                background: s.selected ? Theme.raised : sa.has-hover ? Theme.hover : transparent;
                                 accessible-role: button;
-                                accessible-label: n.label;
-                                accessible-action-default => { root.navigate(i); }
-                                tta := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(i); } }
-                                tab-text := Text {
-                                    text: n.label;
-                                    color: i == root.nav-selected ? Theme.accent : tta.has-hover ? Theme.bar-text : Theme.bar-text.with-alpha(0.75);
-                                    font-weight: i == root.nav-selected ? 700 : 500;
+                                accessible-label: s.label;
+                                accessible-action-default => { root.side-clicked(i); }
+                                sa := TouchArea { mouse-cursor: pointer; clicked => { root.side-clicked(i); } }
+                                if s.selected: Rectangle { x: 0; width: 3px; background: Theme.accent; }
+                                Text {
+                                    x: s.level == 0 ? 16px : 34px;
+                                    width: parent.width - self.x - 34px;
+                                    text: s.label;
+                                    color: s.dimmed ? #666666 : s.selected ? Theme.text : s.level == 0 ? #dddddd : #aaaaaa;
+                                    font-size: s.level == 0 ? 13px : 12.5px;
+                                    font-weight: s.selected ? 700 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
-                                if i == root.nav-selected: Rectangle {
-                                    y: parent.height - 3px;
-                                    height: 3px;
-                                    background: Theme.accent;
+                                if s.has-children: Rectangle {
+                                    x: parent.width - 32px;
+                                    width: 28px;
+                                    accessible-role: button;
+                                    accessible-label: s.expanded ? "Zwiń " + s.label : "Rozwiń " + s.label;
+                                    accessible-action-default => { root.side-toggle(i); }
+                                    Icon { width: 16px; height: 16px; icon: s.expanded ? Icons.chevron-down : Icons.chevron-right; tint: Theme.dim; }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.side-toggle(i); } }
                                 }
                             }
                         }
-                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Back"; icon: Icons.back; enabled: root.can-go-back; clicked => { root.go-back(); } }
-                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Reload"; icon: Icons.reload; clicked => { root.reload(); } }
-                        Text {
-                            horizontal-stretch: 1;
-                            text: Theme.top-nav ? "" : root.page-title;
-                            color: Theme.bar-text;
-                            font-size: 16px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        search-box := LineEdit {
-                            y: (Theme.bar-height - 36px) / 2;
-                            width: 300px;
-                            height: 36px;
-                            placeholder-text: "Search";
-                            accepted(q) => {
-                                if (q != "") { root.search(q); }
-                                keys.focus();
+                    }
+                }
+
+                // -------------------------------------------------- feed
+                Rectangle {
+                    VerticalLayout {
+                        x: 0;
+                        width: root.feed-width;
+                        // Breadcrumb and filter chips (the site's Top+ / Filtruj / Polityka).
+                        Rectangle {
+                            height: 78px;
+                            VerticalLayout {
+                                x: root.feed-x + 52px;
+                                width: parent.width - self.x - 8px;
+                                padding-top: 10px;
+                                spacing: 8px;
+                                Text {
+                                    text: root.page-title;
+                                    color: root.tab < 0 ? Theme.text : Theme.dim;
+                                    font-size: root.tab < 0 ? 17px : 13px;
+                                    font-weight: root.tab < 0 ? 700 : 400;
+                                    height: 22px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    height: 28px;
+                                    if root.show-presets: HorizontalLayout {
+                                        spacing: 6px;
+                                        for p[i] in root.presets: Chip { label: p.label; on: p.on; clicked => { root.preset(i); } }
+                                        Rectangle { width: 10px; }
+                                    }
+                                    if root.show-filters: HorizontalLayout {
+                                        spacing: 6px;
+                                        for t[i] in root.types: Chip { label: (t.on ? "✓ " : "") + t.label; on: t.on; clicked => { root.toggle-type(i); } }
+                                        Rectangle { width: 10px; }
+                                        Chip { label: root.hide-politics ? "Polityka ukryta" : "Ukryj politykę"; on: root.hide-politics; clicked => { root.toggle-politics(); } }
+                                    }
+                                }
                             }
                         }
-                        if Theme.top-nav: IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "About"; icon: Icons.info; clicked => { root.show-about = true; } }
-                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Open in browser"; icon: Icons.external; clicked => { root.open-in-browser(); } }
-                    }
-                    // Thin progress line while a page loads.
-                    if root.loading: Rectangle {
-                        y: parent.height - 2px;
-                        height: 2px;
-                        background: Theme.accent;
-                    }
-                }
-
-                list := ListView {
-                    vertical-stretch: 1;
-                    // Ask for the next part when within ~1.5 screens of the end,
-                    // also when a short first page doesn't fill the window.
-                    function near-end() {
-                        if (-self.content-y + self.visible-height * 2.5 > self.content-height) {
-                            root.load-more();
+                        list := ListView {
+                            vertical-stretch: 1;
+                            function near-end() {
+                                if (-self.content-y + self.visible-height * 2.5 > self.content-height) {
+                                    root.load-more();
+                                }
+                                root.scrolled(-self.content-y, self.visible-height);
+                            }
+                            changed content-y => { self.near-end(); }
+                            changed content-height => { self.near-end(); }
+                            changed visible-height => { self.near-end(); }
+                            for r in root.rows: FeedRow {
+                                x: root.feed-x;
+                                width: root.media-w + 52px + 63px;
+                                data: r;
+                                media-w: root.media-w;
+                                open-post(i) => { root.open-post(i); }
+                                open-cat(i, w) => { root.open-cat(i, w); }
+                                media-clicked(p, m) => { root.media-clicked(p, m); }
+                                expand(p, m) => { root.expand(p, m); }
+                                vote(i) => { root.vote(i); }
+                                chip(k, i) => { root.chip(k, i); }
+                                retry => { root.reload(); }
+                            }
+                        }
+                        if root.status != "": Rectangle {
+                            height: 26px;
+                            background: Theme.panel;
+                            Text { x: 12px; text: root.status; color: Theme.dim; font-size: 12px; }
                         }
                     }
-                    changed content-y => { self.near-end(); }
-                    changed content-height => { self.near-end(); }
-                    changed visible-height => { self.near-end(); }
-                    for r in root.rows: ContentRow {
-                        x: 16px;
-                        width: list.visible-width - 32px;
-                        data: r;
-                        open(s, i) => { root.open(s, i); }
-                        open-in-browser => { root.open-in-browser(); }
-                        retry => { root.reload(); }
+
+                    // ---------------------------------------------- post pane
+                    if root.pane-open: Rectangle {
+                        x: parent.width - Theme.pane-width;
+                        width: Theme.pane-width;
+                        background: Theme.panel;
+                        TouchArea { }
+                        Rectangle { x: 0; width: 1px; background: #111111; }
+                        VerticalLayout {
+                            Rectangle {
+                                height: 38px;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 8px;
+                                    spacing: 2px;
+                                    Text { text: "POST"; color: Theme.dim; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    IconButton { y: 4px; label: "Otwórz w przeglądarce"; icon: Icons.external; size: 16px; clicked => { root.open-pane-in-browser(); } }
+                                    IconButton { y: 4px; label: "Zamknij"; icon: Icons.close; size: 18px; clicked => { root.close-pane(); } }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: #2b2b2b; }
+                            }
+                            ListView {
+                                vertical-stretch: 1;
+                                for r in root.pane-rows: PaneItem {
+                                    width: Theme.pane-width - 1px;
+                                    data: r;
+                                    sort: root.pane-sort;
+                                    chip(i) => { root.pane-chip(r.index, i); }
+                                    author => { root.pane-author(r.index); }
+                                    sort-by(s) => { root.pane-sort-by(s); }
+                                    more => { root.pane-more(); }
+                                    open-media(i) => { root.pane-media(i); }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
 
-                if root.status != "": Rectangle {
-                    height: 26px;
-                    background: Theme.panel;
-                    Text { x: 12px; text: root.status; color: Theme.dim; font-size: 12px; }
+        // ---------------------------------------------------------- sign-in
+        Rectangle {
+            visible: root.signin-step > 0;
+            background: #000000aa;
+            TouchArea { enabled: root.signin-step > 0; }
+            Rectangle {
+                width: 380px;
+                height: dlg.preferred-height;
+                border-radius: 4px;
+                background: Theme.panel;
+                dlg := VerticalLayout {
+                    padding: 22px;
+                    spacing: 10px;
+                    Text { text: root.signin-step == 2 ? "Kod weryfikacyjny (2FA)" : "Zaloguj się do jbzd.com.pl"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Text {
+                        text: root.signin-step == 2
+                            ? "Wpisz 6-cyfrowy kod z aplikacji uwierzytelniającej."
+                            : "Login i hasło trafiają tylko do jbzd.com.pl (HTTPS). jbzdesktop nie zapisuje hasła, tylko ciasteczko sesji.";
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    login-box := LineEdit {
+                        visible: root.signin-step == 1;
+                        height: root.signin-step == 1 ? 34px : 0px;
+                        placeholder-text: "Nick lub e-mail";
+                        accepted => { pass-box.focus(); }
+                    }
+                    pass-box := LineEdit {
+                        visible: root.signin-step == 1;
+                        height: root.signin-step == 1 ? 34px : 0px;
+                        placeholder-text: "Hasło";
+                        input-type: password;
+                        accepted => { root.sign-in(login-box.text, pass-box.text); }
+                    }
+                    code-box := LineEdit {
+                        visible: root.signin-step == 2;
+                        height: root.signin-step == 2 ? 34px : 0px;
+                        placeholder-text: "123456";
+                        accepted => { root.verify-code(code-box.text); }
+                    }
+                    if root.signin-error != "": Text { text: root.signin-error; color: #ff6b6b; font-size: 12px; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Chip { label: "Anuluj"; on: false; outline: false; clicked => { root.signin-step = 0; keys.focus(); } }
+                        Chip {
+                            label: root.signin-busy ? "Logowanie…" : root.signin-step == 1 ? "Zaloguj się" : "Potwierdź";
+                            on: true;
+                            clicked => {
+                                if (root.signin-busy) { return; }
+                                if (root.signin-step == 1) { root.sign-in(login-box.text, pass-box.text); } else { root.verify-code(code-box.text); }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -570,17 +1234,21 @@ export component AppWindow inherits Window {
             background: #000000aa;
             TouchArea { clicked => { root.show-about = false; } }
             Rectangle {
-                width: 420px;
-                height: 330px;
-                border-radius: 12px;
+                width: 430px;
+                height: 340px;
+                border-radius: 4px;
                 background: Theme.panel;
                 TouchArea { }
                 VerticalLayout {
-                    padding: 20px;
+                    padding: 22px;
                     spacing: 10px;
-                    Text { text: "jbzdesktop " + root.app-version; color: Theme.text; font-size: 20px; font-weight: 700; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Text { text: "jbz"; color: Theme.text; font-size: 22px; font-weight: 700; }
+                        Text { text: "desktop " + root.app-version; color: Theme.accent; font-size: 22px; font-weight: 700; }
+                    }
                     Text {
-                        text: "A native desktop app for " + root.site-url + ". Not affiliated with or endorsed by the website's owner.";
+                        text: "Nieoficjalna aplikacja na komputer dla " + root.site-url + ". Nie jest powiązana z właścicielem serwisu ani przez niego wspierana.";
                         color: Theme.dim;
                         wrap: word-wrap;
                     }
@@ -589,8 +1257,8 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        Button { text: "Open website"; clicked => { root.open-site(); } }
-                        Button { text: "Close"; clicked => { root.show-about = false; } }
+                        Chip { label: "Otwórz jbzd.com.pl"; on: false; outline: false; clicked => { root.open-site(); } }
+                        Chip { label: "Zamknij"; on: true; clicked => { root.show-about = false; } }
                     }
                 }
             }

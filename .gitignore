@@ -6,3 +6,5 @@ secrets.json
 oauth_client.json
 client_secret*.json
 cookies.json
+# Screenshots of the website (reference only; they contain the site's own artwork)
+/docs/design/*.jpg

@@ -1,72 +1,166 @@
-//! The app's own data model. `api.rs` turns the site's responses into these;
-//! the UI only ever sees them (through `main.rs`), never raw JSON or HTML.
+//! The app's own data model. `api.rs` turns the site's HTML and JSON into
+//! these; the UI only ever sees them (through `main.rs`).
 //!
-//! Almost every content site fits this shape: a page is a list of sections,
-//! a section is a titled list of items, and an item opens another page.
-//! Extend `Item` with the fields your site needs (price, score, author...)
-//! rather than inventing a parallel model.
+//! jbzd is a feed of posts, so the template's generic sections/items model
+//! was replaced by posts made of media elements, plus a comment thread for
+//! the post pane.
 
-/// Where a page comes from. Every navigation is a `Route`, so back/forward,
-/// reload and "open in browser" all work the same way.
+/// Where a feed comes from. Every navigation is a `Route`, so back, reload
+/// and "open in browser" work the same way for all of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Route {
-    /// A top-level sidebar entry, by its key in `api::NAV`.
-    Nav(String),
+    /// Główna (`/`).
+    Main,
+    /// Oczekujące (`/oczekujace`).
+    Queue,
+    /// Top: the main feed with a date preset (6h, 12h, 24h, 48h, 7d).
+    Top(String),
+    /// Losowe (`/losowe`), signed in only.
+    Random,
+    /// A dział by its slug (`humor`, `humor-memy`), with its display name.
+    Category { slug: String, name: String },
+    /// A tag feed: `/tag/<id>/<slug>`.
+    Tag { id: String, slug: String, name: String },
+    /// A user's posts: `/uzytkownik/<slug>`.
+    User { slug: String, name: String },
     Search(String),
-    /// An item's own page (article, product, thread, profile...).
-    Item(String),
 }
 
+impl Route {
+    pub fn title(&self) -> String {
+        match self {
+            Route::Main => "Strona główna".into(),
+            Route::Queue => "Oczekujące".into(),
+            Route::Top(p) => format!("Top · {}", preset_label(p)),
+            Route::Random => "Losowe".into(),
+            Route::Category { name, .. } => name.clone(),
+            Route::Tag { name, .. } => format!("#{name}"),
+            Route::User { name, .. } => name.clone(),
+            Route::Search(q) => format!("Szukaj: „{q}”"),
+        }
+    }
+}
+
+pub fn preset_label(p: &str) -> &'static str {
+    match p {
+        "6h" => "ostatnie 6 godzin",
+        "12h" => "ostatnie 12 godzin",
+        "48h" => "ostatnie 48 godzin",
+        "7d" => "ostatnie 7 dni",
+        _ => "ostatnie 24 godziny",
+    }
+}
+
+/// One loaded part of a feed: posts plus where the next part is.
 #[derive(Clone, Debug, Default)]
-pub struct Page {
-    pub title: String,
-    /// Optional text shown under the title (a description, a byline).
-    pub subtitle: String,
-    /// Long text for detail pages (article body, post text), shown before the sections.
-    pub body: String,
-    /// Header image for detail pages.
-    pub image: String,
-    pub sections: Vec<Section>,
-    /// Opaque token for the next part of the page, if the site paginates.
-    pub continuation: Option<String>,
-    /// The page on the website, for "Open in browser" and "Copy link".
-    pub web_url: String,
+pub struct Feed {
+    pub posts: Vec<Post>,
+    /// Absolute URL (HTML feeds) or page number (search) of the next part.
+    pub next: Option<String>,
+    /// Search only: matching tags and users, shown above the posts.
+    pub tags: Vec<Tag>,
+    pub users: Vec<User>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Section {
-    pub title: String,
-    pub layout: Layout,
-    /// Image height / width for this section: 0.5625 (16:9) for video,
-    /// 1.0 for products, avatars and album art, 0.75 for photos. 0 = 16:9.
-    pub image_aspect: f32,
-    pub items: Vec<Item>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coins {
+    pub wyp: u32,
+    pub gold: u32,
+    pub silver: u32,
+    pub stone: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Layout {
-    /// Wrapping grid of cards with images.
-    #[default]
-    Grid,
-    /// Horizontal strip of cards (a "shelf").
-    Shelf,
-    /// One item per row: image on the left, text on the right.
-    List,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tag {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Item {
-    /// Stable id understood by `api::Client::page(&Route::Item(id))`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct User {
+    pub name: String,
+    pub slug: String,
+    pub avatar: String,
+    /// The nick colour the site gives each user ("#8BD82B"), or "".
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Post {
     pub id: String,
     pub title: String,
-    /// Second line: author, channel, shop, subreddit...
-    pub subtitle: String,
-    /// Third line: date, views, price, comment count...
-    pub meta: String,
-    /// Short label drawn on the image (duration, "NEW", "LIVE").
-    pub badge: String,
-    /// Image URL, or empty for text-only items (no image box is drawn).
+    pub url: String,
+    /// (name, slug) of the dział and the poddział, if any.
+    pub category: Option<(String, String)>,
+    pub subcategory: Option<(String, String)>,
+    /// As the site writes it: "14 godz.", "1 d".
+    pub time_ago: String,
+    pub comments: u32,
+    pub score: i64,
+    pub coins: Coins,
+    pub media: Vec<Media>,
+    /// Known on the post page and in search results, not in HTML feeds.
+    pub author: Option<User>,
+    pub tags: Vec<Tag>,
+}
+
+impl Post {
+    /// The dział slugs this post is in, for the local "hide Polityka" filter.
+    pub fn in_category(&self, prefix: &str) -> bool {
+        [&self.category, &self.subcategory]
+            .iter()
+            .any(|c| c.as_ref().is_some_and(|(_, slug)| slug == prefix || slug.starts_with(&format!("{prefix}-"))))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Media {
+    Image { url: String, width: u32, height: u32 },
+    /// An mp4. GIFs are mp4s that loop muted; they come without a poster or size.
+    Video { url: String, poster: String, width: u32, height: u32, gif: bool },
+    /// An embedded YouTube/other video: poster only, opens in the browser.
+    Embed { url: String, poster: String, width: u32, height: u32 },
+    /// A text block ("Kiedy chcesz…"), red and/or large like on the site.
+    Text { text: String, red: bool, large: bool },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comment {
+    pub id: String,
+    pub user: User,
+    pub time_ago: String,
+    pub text: String,
+    pub score: i64,
+    /// Hidden by the site for signed-out users ("offensive").
+    pub hidden: bool,
+    pub removed: bool,
+    pub media: Vec<CommentMedia>,
+    pub replies: Vec<Comment>,
+}
+
+/// An image or GIF attached to a comment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommentMedia {
+    /// Image, or the GIF's poster ("" when there is none).
     pub image: String,
-    /// The item on the website.
-    pub web_url: String,
+    /// The GIF/video mp4, or "".
+    pub video: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The post pane's header: the post's own page.
+#[derive(Clone, Debug, Default)]
+pub struct PostDetail {
+    pub post: Post,
+    /// "13 gru 2026, 20:16"
+    pub date: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Comments {
+    pub total: u32,
+    pub items: Vec<Comment>,
+    pub next_page: Option<u32>,
 }

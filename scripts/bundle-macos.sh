@@ -16,7 +16,7 @@ else
 fi
 APP="target/release/jbzdesktop.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp assets/icon/icon.icns "$APP/Contents/Resources/icon.icns"
 cp target/release/jbzdesktop "$APP/Contents/MacOS/jbzdesktop"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -35,5 +35,33 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# Inline video needs libmpv: ship Homebrew's copy and its libraries inside the
+# bundle (src/mpv.rs looks in Contents/Frameworks first). Without it the app
+# still runs and asks for `brew install mpv` when a video is played.
+MPV=""
+for d in /opt/homebrew/lib /usr/local/lib; do
+  [ -f "$d/libmpv.2.dylib" ] && MPV="$d/libmpv.2.dylib" && break
+done
+if [ -n "$MPV" ] && command -v dylibbundler >/dev/null; then
+  cp "$MPV" "$APP/Contents/Frameworks/libmpv.2.dylib"
+  chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
+  dylibbundler -of -b -x "$APP/Contents/Frameworks/libmpv.2.dylib" \
+    -d "$APP/Contents/Frameworks/" -p @loader_path/ >/dev/null
+  # dylibbundler can add the same rpath twice; current dyld refuses such a
+  # library ("duplicate LC_RPATH") and the app would silently fall back to
+  # Homebrew's libmpv. Keep one, and give libmpv a bundle-relative id.
+  for f in "$APP/Contents/Frameworks/"*.dylib; do
+    n=$(otool -l "$f" | grep -c "path @loader_path/ " || true)
+    while [ "$n" -gt 1 ]; do
+      install_name_tool -delete_rpath @loader_path/ "$f" 2>/dev/null
+      n=$((n - 1))
+    done
+  done
+  install_name_tool -id @loader_path/libmpv.2.dylib "$APP/Contents/Frameworks/libmpv.2.dylib" 2>/dev/null
+  codesign --force -s - "$APP/Contents/Frameworks/"*.dylib 2>/dev/null
+  echo "Bundled libmpv ($(ls "$APP/Contents/Frameworks" | wc -l | tr -d ' ') libraries)."
+else
+  echo "Not bundling libmpv (needs Homebrew mpv and dylibbundler); the app will use Homebrew's."
+fi
 codesign --force --deep -s - "$APP" 2>/dev/null || true
 echo "Built $APP"

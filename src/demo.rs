@@ -1,138 +1,151 @@
-//! Sample data for `--demo`: lets the UI be built, checked and screenshotted
-//! with no network and no sign-in. Keep it working as the app grows; it is
-//! how the app is verified after every change.
-//!
-//! It deliberately mixes the kinds of content sites have (products, articles,
-//! text-only discussions), so every layout gets exercised. Once `api.rs` is
-//! real, reshape this into sample data that looks like your site.
+//! Sample data for `--demo`: every screen with no network and no account.
+//! All posts, users and comments are invented; images are `demo:` placeholders
+//! (drawn as coloured tiles with a caption), so no site content is bundled.
 
-use crate::model::{Item, Layout, Page, Route, Section};
+use crate::api::Filters;
+use crate::model::*;
 
-const WORDS: [&str; 16] = [
-    "Aurora", "Basalt", "Cinder", "Delta", "Ember", "Fjord", "Granite", "Harbor", "Isle", "Juniper", "Kestrel",
-    "Lumen", "Meadow", "Nimbus", "Orchard", "Prairie",
+const TITLES: [&str; 12] = [
+    "Kiedy szef mówi, że w piątek „tylko szybki call”",
+    "Mechanik oglądający moje auto",
+    "Dron vs. bocian: kto ma pierwszeństwo?",
+    "Gif dnia: kot odkrywa grawitację",
+    "Poniedziałek, 7:59",
+    "Polska złota jesień w pigułce",
+    "Kiedy kolega mówi, że zna skrót",
+    "Ostatni dzień urlopu",
+    "Mama: masz w domu jedzenie",
+    "Ten moment, gdy wifi łapie w kiblu",
+    "Babcia na Messengerze",
+    "Wymiana opon na zimę",
 ];
-const PEOPLE: [&str; 6] = ["Ada Park", "Bo Nilsen", "Chidi Obi", "Dana Ruiz", "Emi Sato", "Femi Ade"];
+const CAPTIONS: [&str; 6] = [
+    "PIĄTEK, 15:58 · „TO ZAJMIE PIĘĆ MINUT”",
+    "[ obrazek ]",
+    "ZNAM SKRÓT · 3 GODZINY PÓŹNIEJ",
+    "JEDZENIE W DOMU",
+    "[ zrzut ekranu ]",
+    "[ komiks w 4 kadrach ]",
+];
+const CATS: [(&str, &str, &str, &str); 6] = [
+    ("Humor", "humor", "Memy", "humor-memy"),
+    ("Motoryzacja", "motoryzacja", "Memy", "motoryzacja-memy"),
+    ("Humor", "humor", "Video", "humor-video"),
+    ("Rozrywka", "rozrywka", "Gry", "gry"),
+    ("Polityka", "polityka", "Humor", "polityka-humor"),
+    ("Humor", "humor", "Screeny", "humor-screeny"),
+];
+const PEOPLE: [(&str, &str); 6] = [
+    ("kawa_bez_cukru", "#8BD82B"),
+    ("Brzozowy_Marek", "#f0cc00"),
+    ("leniwy_kot", "#e34b4b"),
+    ("Zenek1990", "#8BD82B"),
+    ("ogórek_kiszony", "#e34b4b"),
+    ("pan_od_wuefu", "#5bc0de"),
+];
+const COLORS: [&str; 6] = ["c9b48a", "7d8fa3", "8a9b6e", "a3876a", "6a7f9b", "9b6a7f"];
 
-fn w(n: usize) -> &'static str {
-    WORDS[n % WORDS.len()]
+fn image(n: usize, h: u32) -> Media {
+    Media::Image { url: format!("demo:{}:{}", COLORS[n % 6], CAPTIONS[n % 6]), width: 600, height: h }
 }
 
-/// A placeholder image URL: the app shows the letter tile instead of fetching it.
-fn img(n: usize) -> String {
-    format!("demo:{n}")
-}
-
-fn web(n: usize) -> String {
-    format!("{}/item/{n}", crate::api::SITE_URL)
-}
-
-fn product(n: usize) -> Item {
-    Item {
-        id: format!("product-{n}"),
-        title: format!("{} {} lamp", w(n), w(n * 3 + 1)),
-        subtitle: format!("{} Goods", w(n * 5 + 2)),
-        meta: format!("★ {}.{} · {} reviews", 3 + n % 2, (n * 7) % 10, (n * 37) % 400 + 5),
-        badge: format!("${}", (n * 13) % 90 + 9),
-        image: img(n),
-        web_url: web(n),
+fn sample_post(n: usize) -> Post {
+    let (c, cs, s, ss) = CATS[n % CATS.len()];
+    let media = match n % 6 {
+        0 => vec![image(n, 420)],
+        1 => vec![Media::Text { text: "Kiedy pytasz, czy to drogie:".into(), red: true, large: true }, image(n, 260)],
+        2 => vec![Media::Video { url: "demo:".into(), poster: format!("demo:{}:[ wideo ]", COLORS[2]), width: 1280, height: 720, gif: false }],
+        3 => vec![Media::Video { url: "demo:".into(), poster: String::new(), width: 0, height: 0, gif: true }],
+        4 => vec![image(n, 300), image(n + 1, 220)],
+        _ => vec![Media::Text { text: "Czym się bawi kot neurologa? Kłębkiem nerwów.".into(), red: false, large: true }],
+    };
+    let (who, color) = PEOPLE[n % PEOPLE.len()];
+    Post {
+        id: format!("{}", 9000 + n),
+        title: TITLES[n % TITLES.len()].into(),
+        url: format!("{}/obr/{}/demo", crate::api::SITE_URL, 9000 + n),
+        category: Some((c.into(), cs.into())),
+        subcategory: Some((s.into(), ss.into())),
+        time_ago: format!("{} godz.", 1 + n * 2),
+        comments: (n as u32 * 17) % 120 + 3,
+        score: ((n * 389) % 2400 + 40) as i64,
+        coins: Coins { wyp: (n % 3 == 0) as u32, gold: (n * 7 % 22) as u32, silver: (n * 3 % 9) as u32, stone: (n % 5) as u32 },
+        media,
+        author: Some(User { name: who.into(), slug: who.to_lowercase(), avatar: String::new(), color: color.into() }),
+        tags: ["praca", "humor", "piątek"].iter().map(|t| Tag { id: "1".into(), slug: t.to_string(), name: t.to_string() }).collect(),
     }
 }
 
-fn article(n: usize) -> Item {
-    Item {
-        id: format!("article-{n}"),
-        title: format!("{} and {}: notes from a year of building", w(n), w(n * 7 + 3)),
-        subtitle: PEOPLE[n % PEOPLE.len()].into(),
-        meta: format!("{} min read · {} days ago", n % 12 + 3, n % 30 + 1),
-        badge: if n % 5 == 0 { "NEW".into() } else { String::new() },
-        image: img(n),
-        web_url: web(n),
-    }
-}
-
-/// Text-only, like a forum thread or a link aggregator entry.
-fn post(n: usize) -> Item {
-    Item {
-        id: format!("post-{n}"),
-        title: format!("Ask: how do you keep {} and {} in sync?", w(n).to_lowercase(), w(n * 3 + 5).to_lowercase()),
-        subtitle: format!("by {} · {} points", PEOPLE[n % PEOPLE.len()], (n * 41) % 500 + 3),
-        meta: format!("{} comments · {} hours ago", (n * 17) % 200, n % 23 + 1),
-        badge: String::new(),
-        image: String::new(),
-        web_url: web(n),
-    }
-}
-
-fn section(title: &str, layout: Layout, image_aspect: f32, items: Vec<Item>) -> Section {
-    Section { title: title.into(), layout, image_aspect, items }
-}
-
-pub fn page(route: &Route, continuation: Option<&str>) -> Page {
-    // Simulate a slow network so loading states get exercised.
+pub fn feed(route: &Route, next: Option<&str>, f: &Filters) -> Feed {
     std::thread::sleep(std::time::Duration::from_millis(250));
-    let part: usize = continuation.and_then(|c| c.parse().ok()).unwrap_or(0);
-    let next = |max: usize| (part < max).then(|| (part + 1).to_string());
-    match route {
-        Route::Nav(key) if key == "home" => Page {
-            title: "Home".into(),
-            sections: if part == 0 {
-                vec![
-                    section("Featured", Layout::Shelf, 1.0, (0..10).map(product).collect()),
-                    section("Latest articles", Layout::Grid, 0.5625, (0..12).map(article).collect()),
-                ]
-            } else {
-                // Untitled: continues the last section.
-                vec![section("", Layout::Grid, 0.5625, (part * 12..part * 12 + 12).map(article).collect())]
-            },
-            continuation: next(3),
-            web_url: crate::api::SITE_URL.into(),
-            ..Default::default()
-        },
-        Route::Nav(key) if key == "popular" => Page {
-            title: "Popular".into(),
-            sections: vec![section("", Layout::List, 0.0, (part * 15..part * 15 + 15).map(post).collect())],
-            continuation: next(4),
-            ..Default::default()
-        },
-        Route::Nav(_) => Page {
-            title: "Saved".into(),
-            sections: vec![section("", Layout::List, 1.0, (0..6).map(product).collect())],
-            ..Default::default()
-        },
-        Route::Search(q) => Page {
-            title: format!("Results for \u{201c}{q}\u{201d}"),
-            sections: vec![
-                section("Products", Layout::Shelf, 1.0, (20..28).map(product).collect()),
-                section("Articles", Layout::List, 0.5625, (20..26).map(article).collect()),
-                section("Discussions", Layout::List, 0.0, (20..26).map(post).collect()),
-            ],
-            ..Default::default()
-        },
-        Route::Item(id) => {
-            let (kind, n) = id.split_once('-').unwrap_or(("article", "0"));
-            let n: usize = n.parse().unwrap_or(0);
-            let it = match kind {
-                "product" => product(n),
-                "post" => post(n),
-                _ => article(n),
-            };
-            Page {
-                title: it.title.clone(),
-                subtitle: format!("{} · {}", it.subtitle, it.meta),
-                body: "This is an item's own page. A real app shows the article, post, product or \
-                       profile here, with the actions the website offers. Long text wraps and the \
-                       page scrolls."
-                    .into(),
-                image: it.image.clone(),
-                sections: vec![match kind {
-                    "product" => section("Similar", Layout::Shelf, 1.0, (n + 1..n + 9).map(product).collect()),
-                    "post" => section("Replies", Layout::List, 0.0, (n + 1..n + 6).map(post).collect()),
-                    _ => section("More to read", Layout::Shelf, 0.5625, (n + 1..n + 9).map(article).collect()),
-                }],
-                continuation: None,
-                web_url: it.web_url,
-            }
-        }
+    let page: usize = next.and_then(|n| n.parse().ok()).unwrap_or(1);
+    let offset = match route {
+        Route::Queue => 3,
+        Route::Top(_) => 2,
+        Route::Category { .. } | Route::Tag { .. } | Route::User { .. } => 5,
+        _ => 0,
+    };
+    let mut posts: Vec<Post> = (0..6).map(|i| sample_post(offset + (page - 1) * 6 + i)).collect();
+    if f.hide_politics {
+        posts.retain(|p| !p.in_category("polityka"));
     }
+    let mut feed = Feed { posts, next: (page < 4).then(|| (page + 1).to_string()), ..Default::default() };
+    if let Route::Search(_) = route
+        && page == 1
+    {
+        feed.tags = ["kot", "śmieszny kot", "biały kot", "zabawny kot", "koty"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Tag { id: (369 + i).to_string(), slug: t.replace(' ', "-"), name: t.to_string() })
+            .collect();
+        feed.users = PEOPLE[..3]
+            .iter()
+            .map(|(n, c)| User { name: n.to_string(), slug: n.to_lowercase(), avatar: String::new(), color: c.to_string() })
+            .collect();
+    }
+    feed
+}
+
+pub fn post(url: &str) -> PostDetail {
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let n: usize = url.split('/').rev().nth(1).and_then(|s| s.parse().ok()).map(|id: usize| id.saturating_sub(9000)).unwrap_or(0);
+    PostDetail { post: sample_post(n), date: "13 gru 2026, 12:41".into() }
+}
+
+fn comment(i: usize, text: &str, replies: Vec<Comment>) -> Comment {
+    let (who, color) = PEOPLE[i % PEOPLE.len()];
+    Comment {
+        id: i.to_string(),
+        user: User { name: who.into(), slug: who.to_lowercase(), avatar: String::new(), color: color.into() },
+        time_ago: format!("{} godz.", 1 + i % 5),
+        text: text.into(),
+        score: (87 - i as i64 * 9).max(0),
+        hidden: false,
+        removed: false,
+        media: Vec::new(),
+        replies,
+    }
+}
+
+pub fn comments(_post: &str, sort: &str) -> Comments {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut hidden = comment(4, "", vec![]);
+    hidden.hidden = true;
+    let mut with_img = comment(3, "Kamerka wyłączona, mikrofon wyłączony, ja wyłączony.", vec![]);
+    with_img.media.push(CommentMedia { image: format!("demo:{}:[ gif ]", COLORS[4]), video: String::new(), width: 320, height: 180 });
+    let mut items = vec![
+        comment(
+            1,
+            "U nas „szybki call” trwał do 18:30 i skończył się kolejnym callem w poniedziałek.",
+            vec![comment(2, "@Brzozowy_Marek klasyk, i jeszcze „kto zrobi notatkę?”", vec![])],
+        ),
+        with_img,
+        hidden,
+        comment(5, "Najgorsze jest „widzicie mój ekran?” przez pierwsze 10 minut.", vec![]),
+        comment(6, "Pozdrawiam wszystkich, którzy czytają to na callu.", vec![]),
+    ];
+    if sort == "newest" {
+        items.reverse();
+    }
+    Comments { total: 7, items, next_page: None }
 }

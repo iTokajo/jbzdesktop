@@ -531,8 +531,13 @@ component FeedRow inherits Rectangle {
     callback vote(int);
     callback chip(int, int);
     callback retry();
+    callback visible-post(int);
 
     property <int> per-line: 5;
+    // The list creates rows for what is on screen (and reuses them while
+    // scrolling): tell Rust which post appeared, so it loads images nearby.
+    init => { if (root.data.kind == 10) { root.visible-post(root.data.post.index); } }
+    changed data => { if (root.data.kind == 10) { root.visible-post(root.data.post.index); } }
 
     height: data.kind == 10 ? post-row.height
         : data.kind == 0 ? 34px
@@ -871,7 +876,7 @@ export component AppWindow inherits Window {
     callback sign-in(string, string);
     callback verify-code(string);
     callback sign-out();
-    callback scrolled(length, length);
+    callback post-visible(int);
 
     public function scroll-to-top() { list.content-y = 0; }
     public function scroll-by(dy: length) {
@@ -1092,9 +1097,9 @@ export component AppWindow inherits Window {
                                     }
                                     if root.show-filters: HorizontalLayout {
                                         spacing: 6px;
-                                        for t[i] in root.types: Chip { label: (t.on ? "✓ " : "") + t.label; on: t.on; clicked => { root.toggle-type(i); } }
+                                        for t[i] in root.types: Chip { label: t.label; on: t.on; outline: false; clicked => { root.toggle-type(i); } }
                                         Rectangle { width: 10px; }
-                                        Chip { label: root.hide-politics ? "Polityka ukryta" : "Ukryj politykę"; on: root.hide-politics; clicked => { root.toggle-politics(); } }
+                                        Chip { label: root.hide-politics ? "Polityka ukryta" : "Polityka"; on: root.hide-politics; outline: false; clicked => { root.toggle-politics(); } }
                                     }
                                 }
                             }
@@ -1105,7 +1110,6 @@ export component AppWindow inherits Window {
                                 if (-self.content-y + self.visible-height * 2.5 > self.content-height) {
                                     root.load-more();
                                 }
-                                root.scrolled(-self.content-y, self.visible-height);
                             }
                             changed content-y => { self.near-end(); }
                             changed content-height => { self.near-end(); }
@@ -1122,6 +1126,7 @@ export component AppWindow inherits Window {
                                 vote(i) => { root.vote(i); }
                                 chip(k, i) => { root.chip(k, i); }
                                 retry => { root.reload(); }
+                                visible-post(i) => { root.post-visible(i); }
                             }
                         }
                         if root.status != "": Rectangle {

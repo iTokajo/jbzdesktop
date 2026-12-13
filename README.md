@@ -13,14 +13,16 @@ Not affiliated with or endorsed by jbzd.com.pl.
 - Post pane beside the feed: author, date, tags and the full comment thread (najlepsze / najnowsze, replies, nick colours, images and GIFs in comments)
 - Search: tags, users and posts on one page
 - Filters: post types (obrazki, video, gify, tekst), and hide Polityka without an account
-- Inline video and GIFs (libmpv, bundled in the macOS app); YouTube embeds open in the browser
+- Inline video and GIFs, click to play (libmpv, bundled in the macOS app); YouTube embeds open in the browser
 - Very tall memes collapse at 1600 px with "rozwiń", like on the site
-- Native sign-in (login + password + 2FA code); only the session cookie is kept (0600), never the password. Signed in: Losowe and the comments the site hides from guests
+- Native sign-in (login + password + 2FA code); only the session cookie is kept (0600), never the password. Signed in: Losowe and the comments the site hides from guests (not yet tested with a real account)
 - No ads, banners, promos or cookie walls
 
 Keyboard: <kbd>Ctrl/⌘ L</kbd> search, <kbd>Ctrl/⌘ R</kbd> reload, <kbd>Backspace</kbd> or <kbd>Alt ←</kbd> back, <kbd>J</kbd>/<kbd>K</kbd> page down/up, <kbd>Space</kbd> play/pause or page down, <kbd>Esc</kbd> close the post pane.
 
-Video: the macOS bundle includes libmpv. Running from source, or on Linux/Windows, install mpv (`brew install mpv`, `apt install libmpv2`, or put `libmpv-2.dll` next to the .exe).
+Video: the macOS bundle includes libmpv (and the GPL-licensed mpv/ffmpeg libraries it needs, from Homebrew; mind their license if you redistribute the app). Running from source, or on Linux/Windows, install mpv yourself (`brew install mpv`, `apt install libmpv2`, or put `libmpv-2.dll` next to the .exe).
+
+Demo sign-in: in `--demo`, any login signs in; the password `2fa` shows the code step.
 
 ## Build
 

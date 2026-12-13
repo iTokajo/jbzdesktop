@@ -150,6 +150,11 @@ impl Client {
     /// Signs in with the site's own form endpoint. The password goes only to
     /// jbzd.com.pl over HTTPS and is not kept.
     pub fn sign_in(&self, login: &str, password: &str) -> Result<SignIn> {
+        if self.demo {
+            // Demo: shows the signed-in UI and the 2FA step without an account.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            return Ok(if password == "2fa" { SignIn::NeedCode } else { SignIn::Done(login.to_string()) });
+        }
         self.clear_cookies();
         let home = self.get_text(SITE_URL)?;
         let token = csrf(&home).context("no CSRF token on the page")?;
@@ -161,10 +166,19 @@ impl Client {
         if body["status"] != "success" {
             bail!("{}", error_message(&body));
         }
-        self.after_sign_in()
+        // The site's own form takes the user from this response; keep it as a
+        // fallback name in case the page doesn't show one.
+        let name = body["user"]["name"].as_str().unwrap_or_default().to_string();
+        match self.after_sign_in() {
+            Err(_) if !name.is_empty() => Ok(SignIn::Done(name)),
+            r => r,
+        }
     }
 
     pub fn verify_code(&self, code: &str) -> Result<SignIn> {
+        if self.demo {
+            return Ok(SignIn::Done("demo".into()));
+        }
         let home = self.get_text(SITE_URL)?;
         let token = csrf(&home).context("no CSRF token on the page")?;
         let (_, body) = self.post_json(&format!("{SITE_URL}/auth/tfa/verify"), &token, serde_json::json!({"token": code.trim()}))?;
@@ -174,14 +188,16 @@ impl Client {
         self.after_sign_in()
     }
 
-    /// Reads the home page to see who we are now and whether 2FA or an
-    /// e-mail confirmation is still pending.
+    /// Reads the home page to see who we are now, and whether the site still
+    /// wants a 2FA code (`#auth-module-tfa`, the form that posts to
+    /// `/auth/tfa/verify`) or an e-mail confirmation for a new device.
+    /// (`l_vars.tfa.prompt` is only the site's "turn on 2FA" nag, not a login step.)
     fn after_sign_in(&self) -> Result<SignIn> {
         let home = self.get_text(SITE_URL)?;
         if home.contains("id=\"user-verify-login-ip\"") {
             return Ok(SignIn::ConfirmEmail);
         }
-        if l_var(&home, "tfa").is_some_and(|t| t["prompt"] == true) {
+        if home.contains("id=\"auth-module-tfa\"") {
             return Ok(SignIn::NeedCode);
         }
         match signed_in_user(&home) {
@@ -735,6 +751,13 @@ mod tests {
       <div class="article-details"><a href="https://jbzd.com.pl/polityka-humor" class="article-category">Humor</a></div>
       <div class="article-container"><videoplyr id='video-102' video_url='https://i1.jbzd.com.pl/w.mp4' :options='{"width":720,"height":1280,"poster":"https:\/\/i1.jbzd.com.pl\/p.jpg","muted":false,"loop":{"active":false}}' /></div>
     </article>
+    <article class="article" data-content-id="103">
+      <div class="article-content">
+        <div class="article-title"><h2><a href="https://jbzd.com.pl/obr/103/y">Bez kontenera</a></h2></div>
+        <div class="article-image"><div class="video-player"><img class="video-player-badge" src="https://jbzd.com.pl/images/video-age-18.png" />
+          <videoplyr id='video-103' video_url='https://i1.jbzd.com.pl/z.mp4' :options='{"width":1988,"height":1080,"poster":"https:\/\/i1.jbzd.com.pl\/q.jpg","muted":false,"loop":{"active":false}}' /></div></div>
+      </div>
+    </article>
     <div class="pagination"><a href="https://jbzd.com.pl/str/2" class="pagination-next">następna strona</a></div>
     <script>window.l_vars = window.l_vars || {};l_vars.tfa = {"enabled":true,"required":false,"prompt":false};l_vars.user = null;</script>
     </body></html>"##;
@@ -743,7 +766,10 @@ mod tests {
     fn parses_feed() {
         let f = parse_feed(FEED);
         assert_eq!(f.next.as_deref(), Some("https://jbzd.com.pl/str/2"));
-        assert_eq!(f.posts.len(), 2);
+        assert_eq!(f.posts.len(), 3);
+        // Video posts without `.article-container` (bare `.article-image`), with the 18+ badge img.
+        assert_eq!(f.posts[2].media.len(), 1);
+        assert!(matches!(&f.posts[2].media[0], Media::Video { width: 1988, gif: false, .. }));
         let p = &f.posts[0];
         assert_eq!(p.id, "101");
         assert_eq!(p.title, "Kot w pudle & reszta");

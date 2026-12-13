@@ -49,7 +49,7 @@ the red "+" is shown but needs sign-in → M2).
   overlays the feed.
 - Back stack covers feed screens; the pane has its own state.
 - Keyboard: ⌘/Ctrl+F or L search, ⌘/Ctrl+R reload, ⌘/Ctrl+[ or Backspace back, Esc
-  close pane, J/K next/previous post, Space play/pause the video in view.
+  close pane, J/K page down/up (stepping post by post: M3), Space play/pause or page down.
 
 ## Look
 
@@ -122,11 +122,11 @@ only the session cookies, in its config file (0600). No browser window needed.
 - [x] Post pane: header (author from ld+json, tags), comment thread (best/newest, replies, nick colours, comment images/GIFs), retry on flaky 404
 - [x] Search: tags, users, posts (JSON)
 - [x] Filters: type chips, hide Polityka (local), remembered
-- [x] Inline video/GIF with libmpv (software render, muted autoplay for GIFs, click to play videos with sound, controls), app still works without libmpv
+- [x] Inline video/GIF with libmpv (software render; click to play; videos with sound and controls, GIFs loop muted), app still works without libmpv. GIF autoplay on scroll: moved to M3
 - [x] `--demo` covers every screen with invented sample posts
 - [x] About (unofficial, Slint attribution), original icon
-- [x] Native sign-in dialog (+2FA), session cookies in config (0600), sign out; signed-in requests show hidden comments and Losowe
-- [x] Verified on macOS (demo + live) against the site screenshots and mockups (sign-in verified up to the dialog; a real login needs your account)
+- [ ] Native sign-in dialog (+2FA), session cookies in config (0600), sign out; signed-in requests show hidden comments and Losowe. **Built, not verified**: needs a real account (yours); the request shape was confirmed, and the 2FA step follows the site's `#auth-module-tfa` page
+- [x] Verified on macOS (demo + live) against the site screenshots and mockups: feeds, Top, działy, tag feed, type filter + page 2, infinite scroll (memory flat ~200 MB), post pane, comment sort, inline video, search (demo), Back, About. Not verified live: sign-in, "Więcej komentarzy", tall-image expand, user feed
 
 ### M2: personal features
 - [ ] Mikroblog (read)
@@ -134,6 +134,7 @@ only the session cookies, in its config file (0600). No browser window needed.
 - [ ] Account filters (Polityka, AI) synced with the site
 
 ### M3: extras
+- [ ] GIFs autoplay (muted) when they scroll into view; J/K step post by post
 - [ ] Save image / copy link / copy image
 - [ ] Notifications count from the site (if signed in)
 - [ ] Linux and Windows video (libmpv bundling), packaged and tested

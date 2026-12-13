@@ -63,7 +63,6 @@ struct SideEntry {
 struct App {
     ui: slint::Weak<AppWindow>,
     ctx: Arc<Ctx>,
-    demo: bool,
     stack: RefCell<Vec<View>>,
     epoch: Cell<u64>,
     loading_more: Cell<bool>,
@@ -71,6 +70,8 @@ struct App {
     /// For each loaded post (by index): its row position and media model.
     post_rows: RefCell<Vec<(usize, Rc<VecModel<MediaData>>)>>,
     images: RefCell<HashMap<(String, u32, u32), Image>>,
+    /// Posts whose images are currently loaded (by index).
+    loaded: RefCell<std::collections::HashSet<usize>>,
     filters: RefCell<api::Filters>,
     side: RefCell<Vec<SideEntry>>,
     pane: RefCell<Option<Pane>>,
@@ -319,7 +320,7 @@ impl App {
         let all = f.types.is_empty();
         ui.set_types(chips(api::TYPES.iter().map(|(label, v)| ChipData {
             label: (*label).into(),
-            on: all || f.types.iter().any(|t| t == v),
+            on: !all && f.types.iter().any(|t| t == v),
             ..Default::default()
         })));
         ui.set_hide_politics(f.hide_politics);
@@ -417,14 +418,9 @@ impl App {
         let Some((_, value)) = api::TYPES.get(i) else { return };
         {
             let mut f = self.filters.borrow_mut();
-            if f.types.is_empty() {
-                // "All" → everything but the clicked one.
-                f.types = api::TYPES.iter().map(|(_, v)| v.to_string()).filter(|v| v != value).collect();
-            } else if let Some(pos) = f.types.iter().position(|t| t == value) {
+            // No chip on = everything; clicking chips narrows to those types.
+            if let Some(pos) = f.types.iter().position(|t| t == value) {
                 f.types.remove(pos);
-                if f.types.is_empty() {
-                    f.types = vec![value.to_string()];
-                }
             } else {
                 f.types.push(value.to_string());
                 if f.types.len() == api::TYPES.len() {
@@ -566,6 +562,7 @@ impl App {
         self.ui().set_rows(ModelRc::from(model.clone()));
         *self.rows.borrow_mut() = model;
         self.post_rows.borrow_mut().clear();
+        self.loaded.borrow_mut().clear();
     }
 
     fn render(self: &Rc<Self>) {
@@ -618,8 +615,53 @@ impl App {
             }
             pr[index] = (rows.row_count() - 1, media.clone());
         }
+        // The first screens load right away; the rest when their rows appear
+        // (`post_visible`), so a long scroll doesn't hold every image in memory.
+        if index < 3 {
+            self.load_post_images(index);
+        }
+    }
+
+    fn load_post_images(self: &Rc<Self>, index: usize) {
+        if !self.loaded.borrow_mut().insert(index) {
+            return;
+        }
+        let Some(p) = self.post(index) else { return };
+        let collapsed: Vec<bool> = {
+            let pr = self.post_rows.borrow();
+            let model = pr.get(index).map(|(_, m)| m.clone());
+            (0..p.media.len()).map(|i| model.as_ref().and_then(|m| m.row_data(i)).is_none_or(|d| d.collapsed)).collect()
+        };
         for (i, m) in p.media.iter().enumerate() {
-            self.request_media_image(index, i, m, true);
+            self.request_media_image(index, i, m, collapsed[i]);
+        }
+    }
+
+    /// A post row was created by the list (it is on or near the screen): load
+    /// images around it and drop the ones far away. They come back from the
+    /// disk cache when scrolled to again.
+    fn post_visible(self: &Rc<Self>, index: usize) {
+        let n = self.post_rows.borrow().len();
+        for i in index.saturating_sub(2)..(index + 4).min(n) {
+            self.load_post_images(i);
+        }
+        let far: Vec<usize> = self.loaded.borrow().iter().copied().filter(|&i| i + 12 < index || i > index + 12).collect();
+        for i in far {
+            self.loaded.borrow_mut().remove(&i);
+            let Some((_, model)) = self.post_rows.borrow().get(i).cloned() else { continue };
+            for k in 0..model.row_count() {
+                if let Some(mut d) = model.row_data(k)
+                    && d.has_image
+                {
+                    d.image = Image::default();
+                    d.has_image = false;
+                    model.set_row_data(k, d);
+                }
+            }
+        }
+        // Decoded images for instant back navigation, within bounds.
+        if self.images.borrow().len() > 120 {
+            self.images.borrow_mut().clear();
         }
     }
 
@@ -643,7 +685,7 @@ impl App {
         let w = MEDIA_WIDTH * s;
         let full = w * aspect;
         let h = if collapsed { full.min(MAX_MEDIA_HEIGHT * s) } else { full.min(16000.0) };
-        self.load_image(url, (w as u32, h as u32), move |app, img| {
+        self.load_image(url, (w as u32, h as u32), false, move |app, img| {
             let Some((_, model)) = app.post_rows.borrow().get(post).cloned() else { return };
             if let Some(mut d) = model.row_data(idx) {
                 d.image = img;
@@ -661,18 +703,20 @@ impl App {
         }
         let m = self.post(post).and_then(|p| p.media.get(idx).cloned());
         if let Some(m) = m {
+            self.loaded.borrow_mut().insert(post);
             self.request_media_image(post, idx, &m, false);
         }
     }
 
     /// Downloads (or takes from the cache) an image at `size` physical pixels.
-    fn load_image(self: &Rc<Self>, url: String, size: (u32, u32), done: impl FnOnce(&Rc<App>, Image) + 'static) {
+    /// `pane` says whose lifetime the image belongs to (the post pane or the feed):
+    /// a result is dropped when that one has moved on.
+    fn load_image(self: &Rc<Self>, url: String, size: (u32, u32), pane: bool, done: impl FnOnce(&Rc<App>, Image) + 'static) {
         if let Some(img) = self.images.borrow().get(&(url.clone(), size.0, size.1)).cloned() {
             done(self, img);
             return;
         }
-        let epoch = self.epoch.get();
-        let pane_epoch = self.pane_epoch.get();
+        let epoch = if pane { self.pane_epoch.get() } else { self.epoch.get() };
         // `done` holds Rc-based state and must stay on this thread: park it
         // in a thread-local slot and fetch it back by id on the UI thread.
         let id = PENDING.with(|p| {
@@ -685,7 +729,8 @@ impl App {
         self.ctx.thumbs.request(url.clone(), size.0, size.1, move |path| {
             with_app(move |app| {
                 let cb = PENDING.with(|p| p.borrow_mut().callbacks.remove(&id));
-                if epoch != app.epoch.get() && pane_epoch != app.pane_epoch.get() {
+                let now = if pane { app.pane_epoch.get() } else { app.epoch.get() };
+                if epoch != now {
                     return;
                 }
                 let (Some(cb), Ok(img)) = (cb, Image::load_from_path(&path)) else { return };
@@ -930,7 +975,7 @@ impl App {
                 let a = self.pane_rows.row_data(offset + i).map(|r| r.aspect).unwrap_or(0.5625);
                 (size.0, (260.0 * s * a) as u32)
             };
-            self.load_image(url, size, move |app, img| {
+            self.load_image(url, size, true, move |app, img| {
                 let pos = offset + i;
                 if let Some(mut r) = app.pane_rows.row_data(pos)
                     && r.kind == 2
@@ -1060,7 +1105,7 @@ impl App {
             return;
         }
         let Some(player) = &self.player else {
-            pb.set_error("Do odtwarzania potrzebna jest biblioteka libmpv (brew install mpv). Kliknij, aby otworzyć w przeglądarce.".into());
+            pb.set_error(if cfg!(target_os = "macos") { "Do odtwarzania potrzebna jest biblioteka libmpv (brew install mpv). Otwieram w przeglądarce." } else if cfg!(windows) { "Do odtwarzania potrzebny jest plik libmpv-2.dll obok programu. Otwieram w przeglądarce." } else { "Do odtwarzania potrzebna jest biblioteka libmpv (np. apt install libmpv2). Otwieram w przeglądarce." }.into());
             if let Some(p) = self.post(post) {
                 open_url(&p.url);
             }
@@ -1147,10 +1192,6 @@ impl App {
         let ui = self.ui();
         if login.trim().is_empty() || password.is_empty() {
             ui.set_signin_error("Wpisz login i hasło.".into());
-            return;
-        }
-        if self.demo {
-            ui.set_signin_error("W trybie demo logowanie jest wyłączone.".into());
             return;
         }
         ui.set_signin_busy(true);
@@ -1279,7 +1320,7 @@ fn main() -> anyhow::Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(Some(Duration::from_secs(30)))
-        .user_agent(concat!("jbzdesktop/", env!("CARGO_PKG_VERSION"), " (+https://github.com/iTokajo/desktopify-anything)"))
+        .user_agent(concat!("jbzdesktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
 
@@ -1356,13 +1397,13 @@ fn main() -> anyhow::Result<()> {
     let app = Rc::new(App {
         ui: ui.as_weak(),
         ctx,
-        demo,
         stack: RefCell::new(Vec::new()),
         epoch: Cell::new(0),
         loading_more: Cell::new(false),
         rows: RefCell::new(Rc::new(VecModel::default())),
         post_rows: RefCell::new(Vec::new()),
         images: RefCell::new(HashMap::new()),
+        loaded: RefCell::new(Default::default()),
         filters: RefCell::new(filters),
         side: RefCell::new(Vec::new()),
         pane: RefCell::new(None),
@@ -1412,7 +1453,7 @@ fn main() -> anyhow::Result<()> {
     cb!(on_sign_in, |a, l, p| a.sign_in(l.to_string(), p.to_string()));
     cb!(on_verify_code, |a, c| a.verify_code(c.to_string()));
     cb!(on_sign_out, |a| a.sign_out());
-    cb!(on_scrolled, |_a, _y, _h| ());
+    cb!(on_post_visible, |a, i| a.post_visible(i as usize));
     cb!(on_toggle_maximize, |a| {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.set_maximized(!w.is_maximized()));

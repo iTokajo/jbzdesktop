@@ -16,7 +16,7 @@ mod mpv;
 mod thumbs;
 
 use config::Config;
-use model::{Comment, Comments, Feed, Media, Post, PostDetail, Route};
+use model::{Category, Comment, Comments, Feed, Media, Post, PostDetail, Route};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -74,6 +74,8 @@ struct App {
     loaded: RefCell<std::collections::HashSet<usize>>,
     filters: RefCell<api::Filters>,
     side: RefCell<Vec<SideEntry>>,
+    /// The Działy menu: from the last loaded page (longer when signed in).
+    categories: RefCell<Vec<Category>>,
     pane: RefCell<Option<Pane>>,
     pane_epoch: Cell<u64>,
     pane_rows: Rc<VecModel<PaneRow>>,
@@ -342,35 +344,36 @@ impl App {
             Some(Route::Category { slug, .. }) => slug.clone(),
             _ => String::new(),
         };
-        for (name, slug, subs) in api::CATEGORIES {
-            let open = expanded.iter().any(|e| e == slug);
+        for c in self.categories.borrow().iter() {
+            let open = expanded.iter().any(|e| *e == c.slug);
             entries.push(SideEntry {
-                route: Route::Category { slug: slug.to_string(), name: name.to_string() },
-                slug: slug.to_string(),
+                route: Route::Category { slug: c.slug.clone(), name: c.name.clone() },
+                slug: c.slug.clone(),
                 level: 0,
-                has_children: !subs.is_empty(),
+                has_children: !c.subs.is_empty(),
             });
             items.push(SideItem {
-                label: (*name).into(),
+                label: c.name.as_str().into(),
                 level: 0,
-                has_children: !subs.is_empty(),
+                has_children: !c.subs.is_empty(),
                 expanded: open,
-                selected: selected_slug == *slug,
-                dimmed: hide && *slug == "polityka",
+                selected: selected_slug == c.slug,
+                dimmed: hide && c.slug == "polityka",
+                nsfw: c.nsfw,
             });
             if open {
-                for (sub, ss) in subs.iter() {
+                for (sub, ss) in &c.subs {
                     entries.push(SideEntry {
-                        route: Route::Category { slug: ss.to_string(), name: format!("{name} › {sub}") },
-                        slug: ss.to_string(),
+                        route: Route::Category { slug: ss.clone(), name: format!("{} › {sub}", c.name) },
+                        slug: ss.clone(),
                         level: 1,
                         has_children: false,
                     });
                     items.push(SideItem {
-                        label: (*sub).into(),
+                        label: sub.as_str().into(),
                         level: 1,
                         selected: selected_slug == *ss,
-                        dimmed: hide && *slug == "polityka",
+                        dimmed: hide && c.slug == "polityka",
                         ..Default::default()
                     });
                 }
@@ -378,6 +381,34 @@ impl App {
         }
         *self.side.borrow_mut() = entries;
         self.ui().set_side(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Takes the Działy menu from a loaded page; it changes with sign-in
+    /// (the +18 działy are only listed for signed-in users).
+    fn update_categories(&self, cats: &[Category]) {
+        if cats.is_empty() || *self.categories.borrow() == cats {
+            return;
+        }
+        *self.categories.borrow_mut() = cats.to_vec();
+        {
+            let mut c = self.ctx.config.lock().unwrap();
+            c.categories = cats.to_vec();
+            c.save();
+        }
+        self.build_side();
+    }
+
+    /// "Dział › Poddział" for a slug, from the current menu.
+    fn category_name(&self, slug: &str) -> Option<String> {
+        for c in self.categories.borrow().iter() {
+            if c.slug == slug {
+                return Some(c.name.clone());
+            }
+            if let Some((sub, _)) = c.subs.iter().find(|(_, s)| s == slug) {
+                return Some(format!("{} › {sub}", c.name));
+            }
+        }
+        api::category_name(slug)
     }
 
     fn side_clicked(self: &Rc<Self>, i: usize) {
@@ -477,6 +508,7 @@ impl App {
         self.remember_session();
         match result {
             Ok(feed) => {
+                self.update_categories(&feed.categories);
                 if let Some(v) = self.stack.borrow_mut().last_mut() {
                     v.feed = Some(feed);
                 }
@@ -766,7 +798,7 @@ impl App {
         let Some(p) = self.post(post) else { return };
         let c = if which == 0 { p.category } else { p.subcategory };
         if let Some((name, slug)) = c {
-            let name = api::category_name(&slug).unwrap_or(name);
+            let name = self.category_name(&slug).unwrap_or(name);
             self.push(Route::Category { slug, name });
         }
     }
@@ -1350,6 +1382,7 @@ fn main() -> anyhow::Result<()> {
 
     let cookies = if demo { Default::default() } else { cfg.session.cookies.clone() };
     let filters = api::Filters { types: cfg.types.clone(), hide_politics: cfg.hide_politics };
+    let categories = if cfg.categories.is_empty() || demo { api::default_categories() } else { cfg.categories.clone() };
     let start = match cfg.start_tab {
         1 => Route::Queue,
         2 => Route::Top(cfg.top_preset.clone()),
@@ -1406,6 +1439,7 @@ fn main() -> anyhow::Result<()> {
         loaded: RefCell::new(Default::default()),
         filters: RefCell::new(filters),
         side: RefCell::new(Vec::new()),
+        categories: RefCell::new(categories),
         pane: RefCell::new(None),
         pane_epoch: Cell::new(0),
         pane_rows,

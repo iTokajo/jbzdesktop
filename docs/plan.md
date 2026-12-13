@@ -125,7 +125,8 @@ only the session cookies, in its config file (0600). No browser window needed.
 - [x] Inline video/GIF with libmpv (software render; click to play; videos with sound and controls, GIFs loop muted), app still works without libmpv. GIF autoplay on scroll: moved to M3
 - [x] `--demo` covers every screen with invented sample posts
 - [x] About (unofficial, Slint attribution), original icon
-- [ ] Native sign-in dialog (+2FA), session cookies in config (0600), sign out; signed-in requests show hidden comments and Losowe. **Built, not verified**: needs a real account (yours); the request shape was confirmed, and the 2FA step follows the site's `#auth-module-tfa` page
+- [x] Native sign-in dialog (+2FA), session cookies in config (0600), sign out; signed-in requests show hidden comments and Losowe. Login verified by the user (no 2FA on that account; the 2FA step follows the site's `#auth-module-tfa` page, untested)
+- [x] Działy menu read from the site's pages (signed in: +18 działy, marked like on the site)
 - [x] Verified on macOS (demo + live) against the site screenshots and mockups: feeds, Top, działy, tag feed, type filter + page 2, infinite scroll (memory flat ~200 MB), post pane, comment sort, inline video, search (demo), Back, About. Not verified live: sign-in, "Więcej komentarzy", tall-image expand, user feed
 
 ### M2: personal features

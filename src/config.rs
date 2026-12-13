@@ -21,6 +21,8 @@ pub struct Config {
     pub hide_politics: bool,
     /// Expanded działy in the sidebar, by slug.
     pub expanded: Vec<String>,
+    /// The Działy menu as last seen on the site (it is longer when signed in).
+    pub categories: Vec<crate::model::Category>,
     /// Session for the site. Empty when signed out.
     pub session: Session,
 }
@@ -42,6 +44,7 @@ impl Default for Config {
             types: Vec::new(),
             hide_politics: false,
             expanded: vec!["humor".into()],
+            categories: Vec::new(),
             session: Session::default(),
         }
     }

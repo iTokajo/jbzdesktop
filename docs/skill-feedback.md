@@ -176,6 +176,13 @@ jbzdesktop, each with a suggested fix. Newest at the bottom of each phase.
     reading the lazy JS chunk it loads showed what it is. Recon rule: read what a flag
     triggers before acting on its name.
 
+25. **Navigation copied from the signed-out site goes stale after sign-in.** I hard-coded the
+    Działy menu from recon (done signed out). Signed in, the site lists 6 more działy (+18) and
+    more poddziały; the user noticed right after the first login.
+    *Fix:* recon.md: "capture navigation both signed out and signed in (ask the user to sign
+    in during recon when the site has accounts)", and architecture.md: "read menus from the
+    pages the app already loads, with a built-in fallback, instead of hard-coding them".
+
 ## Phase D: ship
 
 24. **The template's `bundle-macos.sh` doesn't bundle libmpv**, though recipes.md

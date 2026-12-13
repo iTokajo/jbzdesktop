@@ -51,6 +51,17 @@ pub fn preset_label(p: &str) -> &'static str {
     }
 }
 
+/// A dział from the site's menu, with its poddziały. Signed-in users see more
+/// of them (the +18 ones), so the app reads the menu from each page it loads.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Category {
+    pub name: String,
+    pub slug: String,
+    /// Marked "+18" on the site.
+    pub nsfw: bool,
+    pub subs: Vec<(String, String)>,
+}
+
 /// One loaded part of a feed: posts plus where the next part is.
 #[derive(Clone, Debug, Default)]
 pub struct Feed {
@@ -60,6 +71,8 @@ pub struct Feed {
     /// Search only: matching tags and users, shown above the posts.
     pub tags: Vec<Tag>,
     pub users: Vec<User>,
+    /// The Działy menu of the page (HTML feeds only; empty otherwise).
+    pub categories: Vec<Category>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

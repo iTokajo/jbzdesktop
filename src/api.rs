@@ -33,6 +33,19 @@ pub const CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
     ("Kuchnia", "kitchen", &[]),
 ];
 
+/// The built-in menu, used until a page has been loaded (signed-out list).
+pub fn default_categories() -> Vec<Category> {
+    CATEGORIES
+        .iter()
+        .map(|(name, slug, subs)| Category {
+            name: name.to_string(),
+            slug: slug.to_string(),
+            nsfw: false,
+            subs: subs.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect(),
+        })
+        .collect()
+}
+
 /// Type filter values (the site's "Filtruj"): (label, `type[]` value).
 pub const TYPES: [(&str, &str); 4] = [("Obrazki", "image"), ("Video", "video"), ("Gify", "mp4-gif"), ("Tekst", "article")];
 
@@ -369,7 +382,28 @@ pub fn parse_feed(html: &str) -> Feed {
         .and_then(|a| a.value().attr("href"))
         .filter(|h| h.starts_with("http"))
         .map(|h| h.replace("&amp;", "&"));
-    Feed { posts, next, ..Default::default() }
+    Feed { posts, next, categories: parse_categories(&doc), ..Default::default() }
+}
+
+/// The Działy menu: `.nav-categories-side-element` blocks, each a parent link
+/// (with a `span.nsfw` "+18" badge on some) and a `ul` of poddziały.
+fn parse_categories(doc: &Html) -> Vec<Category> {
+    let mut out: Vec<Category> = Vec::new();
+    for el in doc.select(&sel(".nav-categories-side-element")) {
+        let Some(head) = el.select(&sel(":scope > .content")).next() else { continue };
+        let Some(a) = head.select(&sel("a")).next() else { continue };
+        let slug = slug_of(a.value().attr("href").unwrap_or(""));
+        if slug.is_empty() || out.iter().any(|c| c.slug == slug) {
+            continue;
+        }
+        let subs = el
+            .select(&sel(":scope > ul > li > .content > a"))
+            .map(|s| (text_of(s), slug_of(s.value().attr("href").unwrap_or(""))))
+            .filter(|(n, s)| !n.is_empty() && !s.is_empty())
+            .collect();
+        out.push(Category { name: text_of(a), slug, nsfw: head.select(&sel(".nsfw")).next().is_some(), subs });
+    }
+    out
 }
 
 fn parse_article(a: ElementRef) -> Option<Post> {
@@ -759,6 +793,13 @@ mod tests {
       </div>
     </article>
     <div class="pagination"><a href="https://jbzd.com.pl/str/2" class="pagination-next">następna strona</a></div>
+    <div class="nav-categories"><div class="nav-categories-side">
+      <div class="nav-categories-side-element"><div class="content"><a href="https://jbzd.com.pl/humor">Humor</a></div>
+        <ul><li><div class="content"><a href="https://jbzd.com.pl/humor-memy">Memy</a></div></li></ul></div>
+      <div class="nav-categories-side-element"><div class="content"><a href="https://jbzd.com.pl/anime">Anime</a><span class="nsfw">+18</span></div>
+        <ul><li><div class="content"><a href="https://jbzd.com.pl/anime-sfw">SFW</a></div></li><li><div class="content"><a href="https://jbzd.com.pl/anime-nsfw">NSFW</a></div></li></ul></div>
+      <div class="nav-categories-side-element"><div class="content"><a href="https://jbzd.com.pl/wtf">WTF</a></div></div>
+    </div></div>
     <script>window.l_vars = window.l_vars || {};l_vars.tfa = {"enabled":true,"required":false,"prompt":false};l_vars.user = null;</script>
     </body></html>"##;
 
@@ -766,6 +807,14 @@ mod tests {
     fn parses_feed() {
         let f = parse_feed(FEED);
         assert_eq!(f.next.as_deref(), Some("https://jbzd.com.pl/str/2"));
+        assert_eq!(f.categories.len(), 3);
+        assert_eq!(f.categories[1], Category {
+            name: "Anime".into(),
+            slug: "anime".into(),
+            nsfw: true,
+            subs: vec![("SFW".into(), "anime-sfw".into()), ("NSFW".into(), "anime-nsfw".into())],
+        });
+        assert!(f.categories[2].subs.is_empty() && !f.categories[0].nsfw);
         assert_eq!(f.posts.len(), 3);
         // Video posts without `.article-container` (bare `.article-image`), with the 18+ badge img.
         assert_eq!(f.posts[2].media.len(), 1);
@@ -843,7 +892,7 @@ mod tests {
         for path in paths.split(':').filter(|p| !p.is_empty()) {
             let html = std::fs::read_to_string(path).unwrap();
             let f = parse_feed(&html);
-            println!("{path}: {} posts, next {:?}", f.posts.len(), f.next);
+            println!("{path}: {} posts, next {:?}, {} działy ({} +18)", f.posts.len(), f.next, f.categories.len(), f.categories.iter().filter(|c| c.nsfw).count());
             for p in &f.posts {
                 let kinds: Vec<&str> = p.media.iter().map(|m| match m {
                     Media::Image { .. } => "img",
